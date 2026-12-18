@@ -1,0 +1,52 @@
+{
+  "packageId": "in.foodbliz.sehri",
+  "host": "sehri.foodbliz.in",
+  "name": "Markaz Sehri",
+  "launcherName": "Markaz Sehri",
+  "display": "standalone",
+  "themeColor": "#191817",
+  "themeColorDark": "#191817",
+  "navigationColor": "#191817",
+  "navigationColorDark": "#191817",
+  "navigationDividerColor": "#DFD5C5",
+  "navigationDividerColorDark": "#2C2824",
+  "backgroundColor": "#F5F0E7",
+  "enableNotifications": true,
+  "startUrl": "/?app=android",
+  "iconUrl": "https://sehri.foodbliz.in/icons/icon-512.png",
+  "maskableIconUrl": "https://sehri.foodbliz.in/icons/icon-512-maskable.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./upload-keystore.jks",
+    "alias": "markaz-sehri"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://sehri.foodbliz.in/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://sehri.foodbliz.in/",
+  "minSdkVersion": 24,
+  "orientation": "portrait",
+  "fingerprints": [
+    {
+      "name": "upload-key",
+      "value": "0D:F7:52:C5:88:A0:B9:0C:1C:BD:D0:61:84:55:C2:C2:09:0F:2C:88:AE:DA:28:55:F7:26:A3:89:98:1F:76:E2"
+    }
+  ],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "protocolHandlers": [],
+  "fileHandlers": [],
+  "launchHandlerClientMode": "",
+  "displayOverride": [],
+  "appVersion": "1.0.0"
+}

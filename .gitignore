@@ -12,8 +12,14 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Android TWA signing keys & build outputs
+# Android signing keys & build outputs
+*.jks
+*.keystore
+*.aab
+*.apk
 android-twa/*.keystore
 android-twa/*.apk
 android-twa/*.aab
-android-twa/app/
+android-twa/.gradle/
+android-twa/local.properties
+android-twa/app/build/

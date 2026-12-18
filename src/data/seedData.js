@@ -688,7 +688,7 @@ export function createInitialSeedData() {
     ],
     announcement: '',
     enable_android_browser_gate: false,
-    play_store_url: 'https://play.google.com/store/apps/details?id=com.markaz.sehri',
+    play_store_url: 'https://play.google.com/store/apps/details?id=in.foodbliz.sehri',
   };
 
   const deletion_requests = [];

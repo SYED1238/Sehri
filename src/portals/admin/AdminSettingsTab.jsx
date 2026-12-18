@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { AdminEmailsManager } from './AdminEmailsManager';
 
-const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
+const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=in.foodbliz.sehri';
 
 export function AdminSettingsTab({
   settings,

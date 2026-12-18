@@ -5,7 +5,7 @@ const STORAGE_KEY = 'markaz_sehri_db_v1';
 const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
 const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
 const FALLBACK_INVENTORY_KEY = 'markaz_sehri_inventory_fallback_v1';
-const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
+const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=in.foodbliz.sehri';
 const DATA_EVENT = 'markaz:data-changed';
 const CHANNEL_NAME = 'markaz_sehri_sync';
 const RIDER_SYNC_CHANNEL_NAME = 'markaz-rider-sync';

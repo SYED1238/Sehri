@@ -3,9 +3,9 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "com.markaz.sehri",
+      "package_name": "in.foodbliz.sehri",
       "sha256_cert_fingerprints": [
-        "REPLACE_WITH_PLAY_CONSOLE_SHA256"
+        "0D:F7:52:C5:88:A0:B9:0C:1C:BD:D0:61:84:55:C2:C2:09:0F:2C:88:AE:DA:28:55:F7:26:A3:89:98:1F:76:E2"
       ]
     }
   }

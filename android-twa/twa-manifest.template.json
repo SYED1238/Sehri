@@ -1,5 +1,5 @@
 {
-  "packageId": "com.markaz.sehri",
+  "packageId": "in.foodbliz.sehri",
   "host": "<MY_DEPLOYED_DOMAIN>",
   "name": "Markaz Ramadan Sehri Distribution",
   "launcherName": "Markaz Sehri",
@@ -17,7 +17,7 @@
   "maskableIconUrl": "https://<MY_DEPLOYED_DOMAIN>/icons/icon-512-maskable.png",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
-    "path": "./android.keystore",
+    "path": "./upload-keystore.jks",
     "alias": "markaz-sehri"
   },
   "appVersionName": "1.0.0",

@@ -18,12 +18,12 @@ if ([string]::IsNullOrWhiteSpace($CleanDomain) -or $CleanDomain -eq '<MY_DEPLOYE
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TwaPath = Join-Path $RepoRoot $OutputDir
 $ManifestUrl = "https://$CleanDomain/manifest.json"
-$KeystoreFile = Join-Path $TwaPath "android.keystore"
+$KeystoreFile = Join-Path $TwaPath "upload-keystore.jks"
 
 Write-Host "==> Markaz Sehri TWA (.aab) Builder" -ForegroundColor Cyan
 Write-Host "    Domain:     $CleanDomain"
 Write-Host "    Manifest:   $ManifestUrl"
-Write-Host "    Package ID: com.markaz.sehri"
+Write-Host "    Package ID: in.foodbliz.sehri"
 Write-Host "    Start URL:  /?app=android"
 Write-Host "    Output Dir: $TwaPath"
 Write-Host ""
@@ -48,7 +48,7 @@ try {
   if (-not (Test-Path "twa-manifest.json")) {
     Write-Host "==> Initializing Android TWA project with Bubblewrap..." -ForegroundColor Yellow
     Write-Host "    Suggested answers when prompted:" -ForegroundColor DarkGray
-    Write-Host "      Package ID:   com.markaz.sehri" -ForegroundColor DarkGray
+    Write-Host "      Package ID:   in.foodbliz.sehri" -ForegroundColor DarkGray
     Write-Host "      Start URL:    /?app=android" -ForegroundColor DarkGray
     Write-Host "      Display mode: standalone" -ForegroundColor DarkGray
     Write-Host "      Keystore:     $KeystoreFile (alias: $KeystoreAlias)" -ForegroundColor DarkGray
@@ -62,7 +62,7 @@ try {
 
   # Enforce required Play Store / TWA fields inside twa-manifest.json
   $twaJson = Get-Content "twa-manifest.json" -Raw | ConvertFrom-Json
-  $twaJson.packageId = "com.markaz.sehri"
+  $twaJson.packageId = "in.foodbliz.sehri"
   $twaJson.host = $CleanDomain
   $twaJson.startUrl = "/?app=android"
   $twaJson.display = "standalone"
@@ -89,7 +89,7 @@ try {
     Write-Host "  4. Redeploy your web app so https://$CleanDomain/.well-known/assetlinks.json is live."
     Write-Host ""
     Write-Host "Optional (for local keystore SHA-256 testing before Play Console signing):" -ForegroundColor DarkGray
-    Write-Host "  keytool -list -v -keystore android-twa\android.keystore -alias $KeystoreAlias" -ForegroundColor DarkGray
+    Write-Host "  keytool -list -v -keystore android-twa\upload-keystore.jks -alias $KeystoreAlias" -ForegroundColor DarkGray
   } else {
     Write-Warning "Build finished; check $TwaPath for the generated .aab file."
   }

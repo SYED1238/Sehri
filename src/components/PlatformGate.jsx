@@ -5,7 +5,7 @@ import { ExternalLink, Share, Smartphone, X } from 'lucide-react';
 const TWA_SESSION_KEY = 'markaz_twa_app_android_v1';
 const PREVIEW_SESSION_KEY = 'markaz_preview_bypass_v1';
 const IOS_BANNER_DISMISSED_KEY = 'markaz_ios_install_dismissed_v1';
-const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
+const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=in.foodbliz.sehri';
 const PUBLIC_COMPLIANCE_PATHS = new Set(['/delete-account', '/privacy-policy']);
 
 export function isPublicComplianceRoute(pathname) {

@@ -87,7 +87,7 @@ export function DeleteAccountPage() {
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-[#5C544D] sm:text-[15.5px]">
             Official account deletion portal for <strong>Markaz Sehri</strong>, published by{' '}
-            <strong>FoodBliz</strong> (<code className="font-semibold">com.markaz.sehri</code>). You
+            <strong>FoodBliz</strong> (<code className="font-semibold">in.foodbliz.sehri</code>). You
             can delete your account immediately inside the app, or submit a web deletion request
             below without signing in or reinstalling the app.
           </p>
