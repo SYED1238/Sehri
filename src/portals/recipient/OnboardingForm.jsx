@@ -6,10 +6,18 @@ import {
   Mail,
   Map as MapIcon,
   MapPin,
+  Maximize2,
   Search,
   Send,
 } from 'lucide-react';
 import { HostelsOverviewMap, LocationPickerMap } from '../../components/MapComponents';
+import { reverseGeocode } from '../../services/mapsService';
+import {
+  encodeHostelNotes,
+  formatPinTitle,
+  LOCATION_CATEGORY_OPTIONS,
+  parseHostelMeta,
+} from '../../utils/hostelUtils';
 import {
   COMMON_COURSES,
   GENDER_OPTIONS,
@@ -55,6 +63,8 @@ export function OnboardingForm({
   );
 
   const [parentHostelId, setParentHostelId] = useState(mainApprovedHostels[0]?.id || '');
+  const [locationCategory, setLocationCategory] = useState('hostel');
+  const [customLocationType, setCustomLocationType] = useState('');
   const [newHostelName, setNewHostelName] = useState('');
   const [newHostelAddress, setNewHostelAddress] = useState('');
   const [newHostelLandmark, setNewHostelLandmark] = useState('');
@@ -65,6 +75,8 @@ export function OnboardingForm({
     lat: mainApprovedHostels[0]?.lat || 12.9716,
     lng: mainApprovedHostels[0]?.lng || 77.6095,
   });
+  const [pickerFullscreenTrigger, setPickerFullscreenTrigger] = useState(0);
+  const [tappedMapSpot, setTappedMapSpot] = useState(null);
   const [error, setError] = useState('');
 
   // Order approved hostels so sub-locations sit right under their parent hostel
@@ -103,8 +115,17 @@ export function OnboardingForm({
   const selectedHostel = selectedHostelId ? hostelMap.get(selectedHostelId) || null : null;
   const chosenParentHostel = parentHostelId ? hostelMap.get(parentHostelId) || null : null;
 
+  const activeCategoryOpt =
+    LOCATION_CATEGORY_OPTIONS.find((opt) => opt.id === locationCategory) ||
+    LOCATION_CATEGORY_OPTIONS[0];
+  const resolvedCategoryLabel =
+    locationCategory === 'other'
+      ? customLocationType.trim() || 'Custom'
+      : activeCategoryOpt.label;
+
   const switchMode = (nextMode) => {
     setHostelMode(nextMode);
+    setTappedMapSpot(null);
     setError('');
     if (nextMode === 'beside') {
       const parent =
@@ -136,18 +157,21 @@ export function OnboardingForm({
 
   const existingMapMarkers = useMemo(
     () =>
-      approvedHostels.map((h) => ({
-        id: h.id,
-        name: h.name,
-        shortLabel: h.name,
-        address: h.address,
-        landmark: h.landmark,
-        parentName: h.parent_hostel_id ? hostelMap.get(h.parent_hostel_id)?.name || '' : '',
-        lat: h.lat,
-        lng: h.lng,
-        badgeText: h.parent_hostel_id ? 'Beside' : 'Hostel',
-        color: h.parent_hostel_id ? 'amber' : 'charcoal',
-      })),
+      approvedHostels.map((h) => {
+        const meta = parseHostelMeta(h);
+        return {
+          id: h.id,
+          name: h.name,
+          shortLabel: h.name,
+          address: h.address,
+          landmark: h.landmark,
+          parentName: h.parent_hostel_id ? hostelMap.get(h.parent_hostel_id)?.name || '' : '',
+          lat: h.lat,
+          lng: h.lng,
+          badgeText: h.parent_hostel_id ? 'Beside' : meta.badgeLabel,
+          color: h.parent_hostel_id ? 'amber' : 'charcoal',
+        };
+      }),
     [approvedHostels, hostelMap]
   );
 
@@ -235,7 +259,7 @@ export function OnboardingForm({
           pickup_phone: newHostelPhone.trim() || phone.trim(),
           pickup_phone_2: newHostelPhone2.trim(),
           parent_hostel_id: hostelMode === 'beside' ? parentHostelId : null,
-          notes: newHostelNotes.trim(),
+          notes: encodeHostelNotes(locationCategory, customLocationType, newHostelNotes),
           lat: coords.lat,
           lng: coords.lng,
         },
@@ -474,7 +498,7 @@ export function OnboardingForm({
             }`}
           >
             <MapPin className="h-3.5 w-3.5" />
-            <span>New Area / Hostel</span>
+            <span>Pin Any Location</span>
           </button>
         </div>
 
@@ -487,7 +511,7 @@ export function OnboardingForm({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <span className="text-xs font-bold text-[#191817]">
-                  Tap any hostel below or pin on the map to zoom right in
+                  Tap an existing pin, or tap anywhere on the map to pin a new spot
                 </span>
                 {selectedHostel ? (
                   <span className="rounded-full bg-[#191817] px-3 py-0.5 text-[11px] font-bold text-[#FAF7F1]">
@@ -501,9 +525,60 @@ export function OnboardingForm({
                 selectedId={selectedHostelId}
                 focusTrigger={focusTrigger}
                 showSearch={true}
-                onSelectMarker={(m) => setSelectedHostelId(m.id)}
+                onSelectMarker={(m) => {
+                  setTappedMapSpot(null);
+                  setSelectedHostelId(m.id);
+                }}
+                onMapClick={(spot) => setTappedMapSpot(spot)}
+                tempPin={tappedMapSpot ? { ...tappedMapSpot, label: 'New Pin' } : null}
                 heightClass="h-56 sm:h-64"
               />
+
+              {tappedMapSpot ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-[#E66B50]/45 bg-[#FFF4F1] px-3 py-2 text-xs">
+                  <span className="font-semibold text-[#191817]">
+                    Pinned{' '}
+                    <span className="font-mono font-bold tabular-nums">
+                      {tappedMapSpot.lat.toFixed(5)}, {tappedMapSpot.lng.toFixed(5)}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const spot = tappedMapSpot;
+                        setHostelMode('new');
+                        setCoords(spot);
+                        setTappedMapSpot(null);
+                        setPickerFullscreenTrigger((n) => (n > 0 ? n + 1 : 1));
+                        void reverseGeocode(spot.lat, spot.lng).then((details) => {
+                          if (!details) return;
+                          if (details.formattedAddress) {
+                            setNewHostelAddress((prev) => (prev.trim() ? prev : details.formattedAddress));
+                          }
+                          if (details.landmark) {
+                            setNewHostelLandmark((prev) => (prev.trim() ? prev : details.landmark));
+                          }
+                          if (details.name) {
+                            setNewHostelName((prev) => (prev.trim() ? prev : details.name));
+                          }
+                        });
+                      }}
+                      className="fb-btn-coral min-h-[32px] px-3 py-1 text-[11px]"
+                    >
+                      <MapPin className="h-3 w-3" />
+                      <span>Name &amp; Request This Location</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTappedMapSpot(null)}
+                      className="fb-btn-cream min-h-[32px] px-2.5 py-1 text-[11px]"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="relative">
@@ -527,6 +602,7 @@ export function OnboardingForm({
                 filteredHostels.map((h) => {
                   const selected = h.id === selectedHostelId;
                   const parent = h.parent_hostel_id ? hostelMap.get(h.parent_hostel_id) : null;
+                  const meta = parseHostelMeta(h);
                   return (
                     <button
                       key={h.id}
@@ -548,6 +624,11 @@ export function OnboardingForm({
                             <Building2 className="h-3.5 w-3.5 shrink-0 text-[#191817]" />
                           )}
                           <p className="font-display text-sm font-bold text-[#191817]">{h.name}</p>
+                          {meta.badgeLabel && meta.badgeLabel !== 'Hostel' && meta.badgeLabel !== 'Beside' ? (
+                            <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2 py-0.5 text-[10px] font-bold text-[#5C544D]">
+                              {meta.badgeLabel}
+                            </span>
+                          ) : null}
                           {parent ? (
                             <span className="rounded-full bg-[#F3B34F]/25 px-2 py-0.5 text-[10px] font-bold text-[#8B5A12]">
                               Under: {parent.name}
@@ -599,12 +680,43 @@ export function OnboardingForm({
               </div>
             ) : null}
 
+            <div className="rounded-[18px] border border-[#DFD5C5] bg-[#FAF7F1] p-3.5 space-y-2">
+              <label className="block text-xs font-extrabold text-[#191817]">
+                What Type of Place Are You Pinning?
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {LOCATION_CATEGORY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLocationCategory(opt.id)}
+                    className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${
+                      locationCategory === opt.id
+                        ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
+                        : 'border-[#DFD5C5] bg-[#FFFFFF] text-[#5C544D] hover:border-[#E66B50] hover:text-[#191817]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {locationCategory === 'other' ? (
+                <input
+                  type="text"
+                  value={customLocationType}
+                  onChange={(e) => setCustomLocationType(e.target.value)}
+                  placeholder="Custom label (e.g. Clinic, Gate, Shop, Guest House...)"
+                  className="fb-input text-xs"
+                />
+              ) : null}
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-bold text-[#24211E]">
                   {hostelMode === 'beside'
-                    ? 'Your Building / Room / PG Name (Beside Hostel)'
-                    : 'Hostel / Residence Name'}
+                    ? `Your ${resolvedCategoryLabel} Name (Beside ${chosenParentHostel?.name || 'Hostel'})`
+                    : activeCategoryOpt.nameLabel}
                 </label>
                 <input
                   type="text"
@@ -613,7 +725,7 @@ export function OnboardingForm({
                   placeholder={
                     hostelMode === 'beside'
                       ? 'e.g. Green Flat 2nd Floor (Beside Al-Ameen)'
-                      : 'e.g. Rehmat Student PG'
+                      : activeCategoryOpt.placeholder
                   }
                   className="fb-input"
                 />
@@ -682,15 +794,29 @@ export function OnboardingForm({
               </div>
             </div>
 
-            <div>
-              <label className="mb-1.5 block text-xs font-bold text-[#24211E]">
-                {hostelMode === 'beside'
-                  ? `Drop Your Exact Map Pin Beside ${chosenParentHostel?.name || 'Hostel'}`
-                  : 'Drop Map Pin for Rider Navigation'}
-              </label>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-[#24211E]">
+                  {hostelMode === 'beside'
+                    ? `Drop Your Exact Map Pin Beside ${chosenParentHostel?.name || 'Hostel'}`
+                    : 'Drop Map Pin for Rider Navigation'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPickerFullscreenTrigger((n) => n + 1)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#191817] px-3 py-1.5 text-[11px] font-bold text-[#FAF7F1] shadow-sm transition hover:bg-[#E66B50]"
+                >
+                  <Maximize2 className="h-3 w-3 text-[#F3B34F]" />
+                  <span>Pin in Full Screen</span>
+                </button>
+              </div>
               <LocationPickerMap
                 lat={coords.lat}
                 lng={coords.lng}
+                fullscreenTrigger={pickerFullscreenTrigger}
+                fullscreenTitle={formatPinTitle(resolvedCategoryLabel)}
+                locationSummary={resolvedCategoryLabel}
+                confirmLabel="Confirm Pin & Close"
                 onChange={setCoords}
                 onPlaceDetails={(details) => {
                   if (details.formattedAddress) setNewHostelAddress(details.formattedAddress);

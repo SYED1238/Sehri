@@ -129,7 +129,10 @@ export function GlassModal({
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') {
+        if (document.querySelector('[data-fullscreen-map-overlay="true"]')) return;
+        onClose?.();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -139,7 +142,7 @@ export function GlassModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[#191817]/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-[1000] flex items-end justify-center bg-[#191817]/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}

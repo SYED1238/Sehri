@@ -33,7 +33,8 @@ import {
   getGoogleMapsDirectionsUrl,
   getGoogleMapsMultiStopUrl,
   optimizeHostelStopOrder,
-} from '../services/olaMapsService';
+} from '../services/mapsService';
+import { parseHostelMeta } from '../utils/hostelUtils';
 import { formatTimestampTime, getGregorianDateForRamadanDay } from '../utils/dateUtils';
 
 function playReadyChime() {
@@ -617,8 +618,10 @@ export function RiderPortal() {
                       <p className="pl-6 font-bold text-[#B64D36]">
                         Landmark: {hostel.landmark}
                       </p>
-                      {hostel.notes ? (
-                        <p className="pl-6 text-[#5C544D]">Drop Note: {hostel.notes}</p>
+                      {parseHostelMeta(hostel).cleanNotes ? (
+                        <p className="pl-6 text-[#5C544D]">
+                          Drop Note: {parseHostelMeta(hostel).cleanNotes}
+                        </p>
                       ) : null}
                     </div>
 

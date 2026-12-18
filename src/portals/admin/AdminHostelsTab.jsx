@@ -12,9 +12,17 @@ import {
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
 import { HostelsOverviewMap, LocationPickerMap } from '../../components/MapComponents';
-import { getGoogleMapsSearchUrl } from '../../services/olaMapsService';
+import { getGoogleMapsSearchUrl, reverseGeocode } from '../../services/mapsService';
+import {
+  encodeHostelNotes,
+  formatPinTitle,
+  LOCATION_CATEGORY_OPTIONS,
+  parseHostelMeta,
+} from '../../utils/hostelUtils';
 
 const EMPTY_FORM = {
+  category: 'hostel',
+  customType: '',
   name: '',
   address: '',
   landmark: '',
@@ -39,6 +47,8 @@ export function AdminHostelsTab({
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [selectedHostelId, setSelectedHostelId] = useState(null);
   const [focusTrigger, setFocusTrigger] = useState(0);
+  const [pickerFullscreenTrigger, setPickerFullscreenTrigger] = useState(0);
+  const [tappedSpot, setTappedSpot] = useState(null);
   const mapSectionRef = useRef(null);
 
   const handleFocusHostelPin = (hostelId) => {
@@ -63,8 +73,9 @@ export function AdminHostelsTab({
     [summary.rows]
   );
 
-  const openAddModal = (presetParentHostel = null) => {
+  const openAddModal = (presetParentHostel = null, presetCoords = null) => {
     setEditingId(null);
+    setTappedSpot(null);
     if (presetParentHostel) {
       setForm({
         ...EMPTY_FORM,
@@ -72,22 +83,42 @@ export function AdminHostelsTab({
         lat: Number((presetParentHostel.lat + 0.0004).toFixed(6)),
         lng: Number((presetParentHostel.lng + 0.0004).toFixed(6)),
       });
+    } else if (presetCoords) {
+      setForm({
+        ...EMPTY_FORM,
+        lat: Number(presetCoords.lat),
+        lng: Number(presetCoords.lng),
+      });
+      void reverseGeocode(presetCoords.lat, presetCoords.lng).then((details) => {
+        if (!details) return;
+        setForm((f) => ({
+          ...f,
+          address: !f.address.trim() && details.formattedAddress ? details.formattedAddress : f.address,
+          landmark: !f.landmark.trim() && details.landmark ? details.landmark : f.landmark,
+          name: !f.name.trim() && details.name ? details.name : f.name,
+        }));
+      });
     } else {
       setForm(EMPTY_FORM);
     }
+    setPickerFullscreenTrigger((n) => (n > 0 ? n + 1 : 1));
     setModalOpen(true);
   };
 
   const openEditModal = (hostel) => {
+    const meta = parseHostelMeta(hostel);
     setEditingId(hostel.id);
+    setPickerFullscreenTrigger(0);
     setForm({
+      category: meta.categoryId,
+      customType: meta.customType,
       name: hostel.name,
       address: hostel.address,
       landmark: hostel.landmark,
       pickup_phone: hostel.pickup_phone || '',
       pickup_phone_2: hostel.pickup_phone_2 || '',
       parent_hostel_id: hostel.parent_hostel_id || '',
-      notes: hostel.notes || '',
+      notes: meta.cleanNotes,
       lat: hostel.lat,
       lng: hostel.lng,
     });
@@ -112,8 +143,15 @@ export function AdminHostelsTab({
     e.preventDefault();
     if (!form.name.trim() || !form.address.trim()) return;
     const payload = {
-      ...form,
+      name: form.name.trim(),
+      address: form.address.trim(),
+      landmark: form.landmark.trim(),
+      pickup_phone: form.pickup_phone.trim(),
+      pickup_phone_2: form.pickup_phone_2.trim(),
       parent_hostel_id: form.parent_hostel_id || null,
+      notes: encodeHostelNotes(form.category, form.customType, form.notes),
+      lat: Number(form.lat),
+      lng: Number(form.lng),
     };
     if (editingId) {
       onUpdateHostel(editingId, payload);
@@ -122,6 +160,14 @@ export function AdminHostelsTab({
     }
     setModalOpen(false);
   };
+
+  const activeCategoryOpt =
+    LOCATION_CATEGORY_OPTIONS.find((opt) => opt.id === form.category) ||
+    LOCATION_CATEGORY_OPTIONS[0];
+  const resolvedCategoryLabel =
+    form.category === 'other'
+      ? form.customType.trim() || 'Custom'
+      : activeCategoryOpt.label;
 
   const mapMarkers = summary.rows.map((row) => ({
     id: row.hostel.id,
@@ -166,11 +212,52 @@ export function AdminHostelsTab({
           markers={mapMarkers}
           selectedId={selectedHostelId}
           focusTrigger={focusTrigger}
-          onSelectMarker={(m) => setSelectedHostelId(m.id)}
+          onSelectMarker={(m) => {
+            setTappedSpot(null);
+            setSelectedHostelId(m.id);
+          }}
+          onMapClick={(coords) => setTappedSpot(coords)}
+          tempPin={tappedSpot ? { ...tappedSpot, label: 'Pinned Spot' } : null}
           showSearch={true}
           heightClass="h-72 sm:h-80"
           showDirectionsLink
         />
+
+        {tappedSpot ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[#E66B50]/45 bg-[#FFF4F1] px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-[#191817]">
+              <MapPin className="h-4 w-4 shrink-0 text-[#E66B50]" />
+              <span>
+                Pinned spot:{' '}
+                <span className="font-mono font-bold tabular-nums">
+                  {tappedSpot.lat.toFixed(5)}, {tappedSpot.lng.toFixed(5)}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openAddModal(null, tappedSpot)}
+                className="fb-btn-coral min-h-[34px] px-3.5 py-1 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Name &amp; Add This Location</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTappedSpot(null)}
+                className="fb-btn-cream min-h-[34px] px-3 py-1 text-xs"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="text-[11px] font-medium text-[#5C544D]">
+            Tip: Click <strong>Add Hostel / Location</strong> for full-screen map pinning, or tap
+            any spot on this map to pin a Hostel, PG, Flat, Masjid, or custom location.
+          </p>
+        )}
       </div>
 
       {/* Hostels & Sub-Locations Management List */}
@@ -178,6 +265,7 @@ export function AdminHostelsTab({
         {summary.rows.map(({ hostel, parentHostel, approvedResidents, packagesToPack, dispatch }) => {
           const assignedCount = users.filter((u) => u.hostel_id === hostel.id).length;
           const isSub = Boolean(parentHostel);
+          const meta = parseHostelMeta(hostel);
 
           return (
             <div
@@ -203,9 +291,16 @@ export function AdminHostelsTab({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <h3 className="font-display text-sm font-extrabold text-[#191817]">
-                        {hostel.name}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="font-display text-sm font-extrabold text-[#191817]">
+                          {hostel.name}
+                        </h3>
+                        {meta.badgeLabel && meta.badgeLabel !== 'Hostel' ? (
+                          <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2 py-0.5 text-[10px] font-bold text-[#5C544D]">
+                            {meta.badgeLabel}
+                          </span>
+                        ) : null}
+                      </div>
                       {parentHostel ? (
                         <p className="text-[11px] font-bold text-[#8B5A12]">
                           Sub-location under: {parentHostel.name}
@@ -239,9 +334,9 @@ export function AdminHostelsTab({
                   </div>
                 ) : null}
 
-                {hostel.notes ? (
+                {meta.cleanNotes ? (
                   <p className="rounded-[16px] border border-[#DFD5C5]/75 bg-[#F5F0E7] px-3 py-2 text-xs text-[#5C544D]">
-                    Note: {hostel.notes}
+                    Note: {meta.cleanNotes}
                   </p>
                 ) : null}
               </div>
@@ -326,30 +421,65 @@ export function AdminHostelsTab({
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSave} className="space-y-4">
-          <div className="rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5">
-            <label className="mb-1 block text-xs font-extrabold text-[#191817]">
-              Location Type / Parent Hostel
-            </label>
-            <select
-              value={form.parent_hostel_id}
-              onChange={(e) => handleParentChange(e.target.value)}
-              className="fb-input font-bold"
-            >
-              <option value="">Main Standalone Hostel</option>
-              {mainHostels
-                .filter((mh) => mh.id !== editingId)
-                .map((mh) => (
-                  <option key={mh.id} value={mh.id}>
-                    Sub-Location Under: {mh.name}
-                  </option>
+          <div className="space-y-3 rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5">
+            <div>
+              <label className="mb-1.5 block text-xs font-extrabold text-[#191817]">
+                Location Category (Hostel or Any Other Place)
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {LOCATION_CATEGORY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setForm((f) => ({ ...f, category: opt.id }))}
+                    className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${
+                      form.category === opt.id
+                        ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
+                        : 'border-[#DFD5C5] bg-[#FAF7F1] text-[#5C544D] hover:border-[#E66B50] hover:text-[#191817]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
                 ))}
-            </select>
+              </div>
+              {form.category === 'other' ? (
+                <input
+                  type="text"
+                  value={form.customType}
+                  onChange={(e) => setForm((f) => ({ ...f, customType: e.target.value }))}
+                  placeholder="Custom label (e.g. Clinic, Library, Guest House, Shop...)"
+                  className="fb-input mt-2 text-xs"
+                />
+              ) : null}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-extrabold text-[#191817]">
+                Placement / Parent Hostel
+              </label>
+              <select
+                value={form.parent_hostel_id}
+                onChange={(e) => handleParentChange(e.target.value)}
+                className="fb-input font-bold"
+              >
+                <option value="">Main Standalone Location</option>
+                {mainHostels
+                  .filter((mh) => mh.id !== editingId)
+                  .map((mh) => (
+                    <option key={mh.id} value={mh.id}>
+                      Sub-Location Under: {mh.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-bold text-[#24211E]">
-                {form.parent_hostel_id ? 'Sub-Location / Building Name' : 'Hostel Name'}
+                {form.parent_hostel_id
+                  ? `Sub-Location Name (${resolvedCategoryLabel})`
+                  : activeCategoryOpt.nameLabel}
               </label>
               <input
                 type="text"
@@ -358,7 +488,7 @@ export function AdminHostelsTab({
                 placeholder={
                   form.parent_hostel_id
                     ? 'e.g. Side Building / Room 4 (Beside Hostel)'
-                    : 'e.g. Al-Huda Scholars Hostel'
+                    : activeCategoryOpt.placeholder
                 }
                 className="fb-input"
                 required
@@ -428,6 +558,14 @@ export function AdminHostelsTab({
           <LocationPickerMap
             lat={form.lat}
             lng={form.lng}
+            fullscreenTrigger={pickerFullscreenTrigger}
+            fullscreenTitle={
+              editingId
+                ? `Adjust Pin: ${form.name || resolvedCategoryLabel}`
+                : formatPinTitle(resolvedCategoryLabel)
+            }
+            locationSummary={resolvedCategoryLabel}
+            confirmLabel="Confirm Pin & Close"
             onChange={({ lat, lng }) => setForm((f) => ({ ...f, lat, lng }))}
             onPlaceDetails={(details) => {
               setForm((f) => ({

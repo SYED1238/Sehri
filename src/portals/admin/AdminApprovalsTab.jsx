@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '../../components/GlassUI';
 import { HostelsOverviewMap } from '../../components/MapComponents';
+import { parseHostelMeta } from '../../utils/hostelUtils';
 import { formatGenderLabel, formatStudentAcademicLine } from '../../utils/studentUtils';
 
 function formatRequestTime(iso) {
@@ -374,67 +375,78 @@ export function AdminApprovalsTab({
 
             return (
               <div key={hostel.id} className="glass-card rounded-[28px] p-5 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <StatusBadge
-                        status="pending"
-                        label={parentHostel ? 'Beside-Hostel Request' : 'New Place Pin'}
-                      />
-                      {parentHostel ? (
-                        <span className="rounded-full bg-[#191817] px-2.5 py-0.5 text-[10px] font-bold text-[#FAF7F1]">
-                          Under: {parentHostel.name}
+                {(() => {
+                  const meta = parseHostelMeta(hostel);
+                  return (
+                    <>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge
+                              status="pending"
+                              label={
+                                parentHostel
+                                  ? 'Beside-Hostel Request'
+                                  : `New ${meta.badgeLabel} Pin`
+                              }
+                            />
+                            {parentHostel ? (
+                              <span className="rounded-full bg-[#191817] px-2.5 py-0.5 text-[10px] font-bold text-[#FAF7F1]">
+                                Under: {parentHostel.name}
+                              </span>
+                            ) : null}
+                          </div>
+                          <h3 className="mt-2 font-display text-base font-extrabold text-[#191817]">
+                            {hostel.name}
+                          </h3>
+                          <p className="text-xs text-[#5C544D]">{hostel.address}</p>
+                          <p className="mt-0.5 text-xs font-semibold text-[#B64D36]">
+                            Landmark: {hostel.landmark}
+                          </p>
+                        </div>
+                        <span className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3 py-1 font-mono text-[11px] font-bold text-[#5C544D] tabular-nums">
+                          {Number(hostel.lat).toFixed(4)}, {Number(hostel.lng).toFixed(4)}
                         </span>
-                      ) : null}
-                    </div>
-                    <h3 className="mt-2 font-display text-base font-extrabold text-[#191817]">
-                      {hostel.name}
-                    </h3>
-                    <p className="text-xs text-[#5C544D]">{hostel.address}</p>
-                    <p className="mt-0.5 text-xs font-semibold text-[#B64D36]">
-                      Landmark: {hostel.landmark}
-                    </p>
-                  </div>
-                  <span className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3 py-1 font-mono text-[11px] font-bold text-[#5C544D] tabular-nums">
-                    {Number(hostel.lat).toFixed(4)}, {Number(hostel.lng).toFixed(4)}
-                  </span>
-                </div>
+                      </div>
 
-                {/* Mini-map preview (shows both Parent Hostel & Requested Pin when Beside-Hostel) */}
-                <HostelsOverviewMap markers={previewMarkers} heightClass="h-48" />
+                      {/* Mini-map preview (shows both Parent Hostel & Requested Pin when Beside-Hostel) */}
+                      <HostelsOverviewMap markers={previewMarkers} heightClass="h-48" />
 
-                <div className="rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5 text-xs space-y-1.5">
-                  {submitter ? (
-                    <p className="flex items-center gap-1.5 font-semibold text-[#191817]">
-                      <Users className="h-3.5 w-3.5 text-[#E66B50]" />
-                      <span>
-                        Submitted by {submitter.full_name} ({submitter.role}
-                        {submitter.gender ? `, ${formatGenderLabel(submitter.gender)}` : ''}
-                        {submitter.role === 'guide' ? `, ${submitter.people_count} meals` : ''}) •{' '}
-                        {submitter.phone}
-                        {formatStudentAcademicLine(submitter)
-                          ? ` • ${formatStudentAcademicLine(submitter)}`
-                          : ''}
-                      </span>
-                    </p>
-                  ) : null}
-                  {hostel.pickup_phone || hostel.pickup_phone_2 ? (
-                    <p className="flex flex-wrap items-center gap-2 font-semibold text-[#191817] tabular-nums">
-                      <Phone className="h-3.5 w-3.5 text-[#E66B50]" />
-                      {hostel.pickup_phone ? <span>Main: {hostel.pickup_phone}</span> : null}
-                      {hostel.pickup_phone_2 ? (
-                        <span className="text-[#5C544D]">• 2nd: {hostel.pickup_phone_2}</span>
-                      ) : null}
-                    </p>
-                  ) : null}
-                  {hostel.notes ? (
-                    <p className="text-[#5C544D]">Delivery Note: {hostel.notes}</p>
-                  ) : null}
-                  <p className="font-bold text-[#B64D36]">
-                    Accepting automatically approves {linkedPendingUsers.length} linked user
-                    request(s).
-                  </p>
-                </div>
+                      <div className="rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5 text-xs space-y-1.5">
+                        {submitter ? (
+                          <p className="flex items-center gap-1.5 font-semibold text-[#191817]">
+                            <Users className="h-3.5 w-3.5 text-[#E66B50]" />
+                            <span>
+                              Submitted by {submitter.full_name} ({submitter.role}
+                              {submitter.gender ? `, ${formatGenderLabel(submitter.gender)}` : ''}
+                              {submitter.role === 'guide' ? `, ${submitter.people_count} meals` : ''}
+                              ) • {submitter.phone}
+                              {formatStudentAcademicLine(submitter)
+                                ? ` • ${formatStudentAcademicLine(submitter)}`
+                                : ''}
+                            </span>
+                          </p>
+                        ) : null}
+                        {hostel.pickup_phone || hostel.pickup_phone_2 ? (
+                          <p className="flex flex-wrap items-center gap-2 font-semibold text-[#191817] tabular-nums">
+                            <Phone className="h-3.5 w-3.5 text-[#E66B50]" />
+                            {hostel.pickup_phone ? <span>Main: {hostel.pickup_phone}</span> : null}
+                            {hostel.pickup_phone_2 ? (
+                              <span className="text-[#5C544D]">• 2nd: {hostel.pickup_phone_2}</span>
+                            ) : null}
+                          </p>
+                        ) : null}
+                        {meta.cleanNotes ? (
+                          <p className="text-[#5C544D]">Delivery Note: {meta.cleanNotes}</p>
+                        ) : null}
+                        <p className="font-bold text-[#B64D36]">
+                          Accepting automatically approves {linkedPendingUsers.length} linked user
+                          request(s).
+                        </p>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <div className="flex items-center gap-2">
                   <button

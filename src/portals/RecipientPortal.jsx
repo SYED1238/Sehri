@@ -25,7 +25,8 @@ import {
 import {
   getGoogleMapsDirectionsUrl,
   getGoogleMapsSearchUrl,
-} from '../services/olaMapsService';
+} from '../services/mapsService';
+import { parseHostelMeta } from '../utils/hostelUtils';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import {
@@ -386,17 +387,20 @@ export function RecipientPortal() {
 
           <HostelsOverviewMap
             showSearch={true}
-            markers={approvedHostels.map((h) => ({
-              id: h.id,
-              name: h.name,
-              shortLabel: h.name,
-              address: h.address,
-              landmark: h.landmark,
-              lat: h.lat,
-              lng: h.lng,
-              badgeText: h.parent_hostel_id ? 'Beside' : 'Hostel',
-              color: h.parent_hostel_id ? 'amber' : 'charcoal',
-            }))}
+            markers={approvedHostels.map((h) => {
+              const meta = parseHostelMeta(h);
+              return {
+                id: h.id,
+                name: h.name,
+                shortLabel: h.name,
+                address: h.address,
+                landmark: h.landmark,
+                lat: h.lat,
+                lng: h.lng,
+                badgeText: h.parent_hostel_id ? 'Beside' : meta.badgeLabel,
+                color: h.parent_hostel_id ? 'amber' : 'charcoal',
+              };
+            })}
             heightClass="h-64 sm:h-72"
           />
         </section>
@@ -851,8 +855,10 @@ export function RecipientPortal() {
                   <p className="text-xs font-semibold text-[#B64D36]">
                     Landmark: {assignedHostel.landmark}
                   </p>
-                  {assignedHostel.notes ? (
-                    <p className="text-xs text-[#5C544D]">Delivery Note: {assignedHostel.notes}</p>
+                  {parseHostelMeta(assignedHostel).cleanNotes ? (
+                    <p className="text-xs text-[#5C544D]">
+                      Delivery Note: {parseHostelMeta(assignedHostel).cleanNotes}
+                    </p>
                   ) : null}
                 </div>
               ) : null}
