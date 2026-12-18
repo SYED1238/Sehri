@@ -283,10 +283,20 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
     window.sessionStorage.setItem(OAUTH_TARGET_KEY, targetPortal);
   }
 
-  const redirectTo =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}${targetPortal === 'admin' ? '/admin' : '/'}`
-      : undefined;
+  // Preserve the Android TWA launch marker across Google's external OAuth round-trip.
+  // Without this, the callback returns to "/" or "/admin" without ?app=android;
+  // PlatformGate can then mistake the authenticated TWA session for a normal Android browser.
+  const redirectTo = (() => {
+    if (typeof window === 'undefined') return undefined;
+
+    const isTwaSession =
+      new URLSearchParams(window.location.search).get('app') === 'android' ||
+      window.sessionStorage.getItem('markaz_twa_app_android_v1') === '1' ||
+      window.matchMedia?.('(display-mode: standalone)').matches;
+
+    const path = targetPortal === 'admin' ? '/admin' : '/';
+    return `${window.location.origin}${path}${isTwaSession ? '?app=android' : ''}`;
+  })();
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
