@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Edit3 } from 'lucide-react';
 import { encodeHostelNotes } from '../../utils/hostelUtils';
 import { StepHostelSelection } from './onboarding/StepHostelSelection';
 
@@ -23,7 +22,7 @@ export function HostelSelectionForm({
     selectedHostelId:
       profileUser?.hostel_id && approvedHostels.some((h) => h.id === profileUser.hostel_id)
         ? profileUser.hostel_id
-        : approvedHostels[0]?.id || '',
+        : '',
     focusTrigger: 0,
     parentHostelId: mainApprovedHostels[0]?.id || '',
     locationCategory: 'hostel',
@@ -87,7 +86,9 @@ export function HostelSelectionForm({
 
     if (hostelState.hostelMode === 'existing') {
       if (!hostelState.selectedHostelId) {
-        setHostelError('Please tap a pin on the map or choose an approved hostel/location.');
+        setHostelError(
+          'Please select an approved hostel from the list or map, or switch to Beside / New Pin.'
+        );
         return;
       }
       setHostelError('');
@@ -156,63 +157,7 @@ export function HostelSelectionForm({
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      noValidate
-      className="glass-card rounded-[28px] p-5 sm:p-8 space-y-6"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#DFD5C5] pb-5">
-        <div>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold tracking-[0.12em] uppercase ${
-              isResubmitting
-                ? 'border-[#DFD5C5] bg-[#EDE5D8] text-[#5C544D]'
-                : 'border-[#B9DBC9] bg-[#EAF6EF] text-[#17593A]'
-            }`}
-          >
-            {!isResubmitting ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
-            <span>
-              {isResubmitting
-                ? 'Update Delivery Hostel'
-                : 'Profile Created • Select Hostel & Submit'}
-            </span>
-          </span>
-          <h2 className="mt-2.5 font-display text-2xl font-extrabold tracking-[-0.025em] text-[#191817]">
-            {isResubmitting
-              ? 'Choose Your Updated Hostel or Location'
-              : 'Select Your Delivery Hostel or Location'}
-          </h2>
-          <p className="mt-1 text-sm text-[#5C544D]">
-            Choose an approved hostel, register beside an existing hostel, or pin any delivery
-            location to submit your Sehri request.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {onEditProfile ? (
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={onEditProfile}
-              className="fb-btn-cream text-xs"
-            >
-              <Edit3 className="h-3.5 w-3.5 text-[#E66B50]" />
-              <span>Edit Profile</span>
-            </button>
-          ) : null}
-          {onCancelResubmit ? (
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={onCancelResubmit}
-              className="fb-btn-cream text-xs"
-            >
-              Cancel
-            </button>
-          ) : null}
-        </div>
-      </div>
-
+    <form onSubmit={handleSubmit} noValidate className="space-y-4">
       <StepHostelSelection
         approvedHostels={approvedHostels}
         profilePreview={baseProfile}
@@ -223,7 +168,8 @@ export function HostelSelectionForm({
           setHostelTouched((prev) => ({ ...prev, [field]: true }))
         }
         onEditProfile={onEditProfile}
-        showSectionHeading={false}
+        onCancelResubmit={onCancelResubmit}
+        isResubmitting={isResubmitting}
         isSubmitting={isSubmitting}
         error={hostelError}
         onClearError={() => hostelError && setHostelError('')}

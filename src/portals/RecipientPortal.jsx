@@ -56,6 +56,7 @@ import {
 } from '../utils/dateUtils';
 import {
   formatGenderLabel,
+  formatRoomLabel,
   formatStudentAcademicLine,
   isNonStudentRecord,
 } from '../utils/studentUtils';
@@ -72,6 +73,25 @@ import { GoogleSignInModal } from './recipient/GoogleSignInModal';
 import { HostelSelectionForm } from './recipient/HostelSelectionForm';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
+
+function OnboardingAccountBar({ email, onSignOut }) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-1">
+      <div className="flex min-w-0 items-center gap-2 text-xs text-[#5C544D]">
+        <span className="h-2 w-2 shrink-0 rounded-full bg-[#17593A]" aria-hidden="true" />
+        <span className="truncate font-semibold text-[#191817]">{email}</span>
+      </div>
+      <button
+        type="button"
+        onClick={onSignOut}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-3 py-1.5 text-[11px] font-bold text-[#191817] shadow-xs transition hover:bg-[#EDE5D8]"
+      >
+        <LogOut className="h-3 w-3 text-[#E66B50]" />
+        <span>Sign Out</span>
+      </button>
+    </div>
+  );
+}
 
 export function RecipientPortal() {
   const { auth, backend, settings } = useMarkazState();
@@ -508,16 +528,8 @@ export function RecipientPortal() {
   // 2A. STAGE 1 — CREATE PROFILE (before hostel selection)
   if (!userRecord) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 pb-16">
-        <div className="flex items-center justify-between px-1">
-          <p className="text-xs font-bold text-[#5C544D]">
-            Account: <span className="text-[#191817]">{recipientSession.email}</span>
-          </p>
-          <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sign Out</span>
-          </button>
-        </div>
+      <div className="mx-auto max-w-3xl space-y-3.5 pb-16">
+        <OnboardingAccountBar email={recipientSession.email} onSignOut={handleSignOut} />
 
         <OnboardingForm
           googleSession={recipientSession}
@@ -530,16 +542,8 @@ export function RecipientPortal() {
   // 2B. STAGE 2 — SELECT HOSTEL & SUBMIT REQUEST (after profile creation)
   if (userRecord.status === 'pending' && !userRecord.hostel_id) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 pb-16">
-        <div className="flex items-center justify-between px-1">
-          <p className="text-xs font-bold text-[#5C544D]">
-            Account: <span className="text-[#191817]">{recipientSession.email}</span>
-          </p>
-          <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sign Out</span>
-          </button>
-        </div>
+      <div className="mx-auto max-w-3xl space-y-3.5 pb-16">
+        <OnboardingAccountBar email={recipientSession.email} onSignOut={handleSignOut} />
 
         {editingProfile ? (
           <OnboardingForm
@@ -566,16 +570,8 @@ export function RecipientPortal() {
   if (resubmitStage) {
     const activeResubmitProfile = resubmitDraftProfile || userRecord;
     return (
-      <div className="mx-auto max-w-3xl space-y-4 pb-16">
-        <div className="flex items-center justify-between px-1">
-          <p className="text-xs font-bold text-[#5C544D]">
-            Account: <span className="text-[#191817]">{recipientSession.email}</span>
-          </p>
-          <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sign Out</span>
-          </button>
-        </div>
+      <div className="mx-auto max-w-3xl space-y-3.5 pb-16">
+        <OnboardingAccountBar email={recipientSession.email} onSignOut={handleSignOut} />
 
         {resubmitStage === 'profile' ? (
           <OnboardingForm
@@ -664,7 +660,7 @@ export function RecipientPortal() {
                   {[
                     formatStudentAcademicLine(userRecord),
                     userRecord.student_id ? `ID: ${userRecord.student_id}` : '',
-                    userRecord.room_number || '',
+                    formatRoomLabel(userRecord.room_number),
                   ]
                     .filter(Boolean)
                     .join(' • ')}
@@ -1233,7 +1229,7 @@ export function RecipientPortal() {
                   <p className="mt-1 text-sm font-bold text-[#191817]">
                     {[
                       userRecord.student_id ? `ID: ${userRecord.student_id}` : '',
-                      userRecord.room_number || '',
+                      formatRoomLabel(userRecord.room_number),
                     ]
                       .filter(Boolean)
                       .join(' • ')}

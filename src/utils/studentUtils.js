@@ -1156,6 +1156,17 @@ export function formatGenderLabel(gender) {
 }
 
 /**
+ * Format stored room/block input into a readable label (e.g. "22" -> "Room 22").
+ */
+export function formatRoomLabel(roomNumber) {
+  const clean = String(roomNumber || '').trim();
+  if (!clean) return '';
+  return /\b(room|rm|block|blk|floor|flr|flat|bed|wing)\b/i.test(clean)
+    ? clean
+    : `Room ${clean}`;
+}
+
+/**
  * Check whether a user record represents a non-student / working professional.
  */
 export function isNonStudentRecord(user) {
