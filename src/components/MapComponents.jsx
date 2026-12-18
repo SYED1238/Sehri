@@ -1,4 +1,28 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Component, Suspense, lazy } from 'react';
+
+class MapErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          className={`flex items-center justify-center rounded-[24px] border border-[#DFD5C5] bg-[#EDE5D8]/70 px-4 text-center text-xs font-semibold text-[#5C544D] ${this.props.heightClass || 'h-64'}`}
+        >
+          Map could not load right now. Please refresh or continue using the list.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const LazyLocationPickerMap = lazy(() =>
   import('./MapComponentsImpl').then((m) => ({ default: m.LocationPickerMap }))
@@ -26,24 +50,30 @@ function MapSkeleton({ heightClass = 'h-72', label = 'Loading map...' }) {
 
 export function MapPlaceSearchBar(props) {
   return (
-    <Suspense fallback={<div className="h-11 rounded-[16px] border border-[#DFD5C5] bg-[#FAF7F1]" />}>
-      <LazyMapPlaceSearchBar {...props} />
-    </Suspense>
+    <MapErrorBoundary heightClass="h-11">
+      <Suspense fallback={<div className="h-11 rounded-[16px] border border-[#DFD5C5] bg-[#FAF7F1]" />}>
+        <LazyMapPlaceSearchBar {...props} />
+      </Suspense>
+    </MapErrorBoundary>
   );
 }
 
 export function LocationPickerMap(props) {
   return (
-    <Suspense fallback={<MapSkeleton heightClass={props.heightClass || 'h-64'} />}>
-      <LazyLocationPickerMap {...props} />
-    </Suspense>
+    <MapErrorBoundary heightClass={props.heightClass || 'h-64'}>
+      <Suspense fallback={<MapSkeleton heightClass={props.heightClass || 'h-64'} />}>
+        <LazyLocationPickerMap {...props} />
+      </Suspense>
+    </MapErrorBoundary>
   );
 }
 
 export function HostelsOverviewMap(props) {
   return (
-    <Suspense fallback={<MapSkeleton heightClass={props.heightClass || 'h-72'} />}>
-      <LazyHostelsOverviewMap {...props} />
-    </Suspense>
+    <MapErrorBoundary heightClass={props.heightClass || 'h-72'}>
+      <Suspense fallback={<MapSkeleton heightClass={props.heightClass || 'h-72'} />}>
+        <LazyHostelsOverviewMap {...props} />
+      </Suspense>
+    </MapErrorBoundary>
   );
 }

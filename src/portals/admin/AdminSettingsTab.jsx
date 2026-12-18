@@ -22,8 +22,10 @@ export function AdminSettingsTab({
   onUpdateSettings,
   onResetDemoData,
 }) {
-  const [riderPin, setRiderPin] = useState(settings.rider_pin || '1234');
-  const [showPin, setShowPin] = useState(true);
+  const [riderPin, setRiderPin] = useState(liveSupabase ? '' : settings.rider_pin || '1234');
+  const [showPin, setShowPin] = useState(false);
+  const [dirtyFields, setDirtyFields] = useState({});
+  const [settingsError, setSettingsError] = useState('');
   const [startDate, setStartDate] = useState(settings.ramadan_start_date || '2026-12-04');
   const [currentDay, setCurrentDay] = useState(settings.current_ramadan_day || 14);
   const [cutoffTime, setCutoffTime] = useState(settings.daily_cutoff_time || '21:00');
@@ -38,15 +40,21 @@ export function AdminSettingsTab({
   const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
-    setRiderPin(settings.rider_pin || '1234');
-    setStartDate(settings.ramadan_start_date || '2026-12-04');
-    setCurrentDay(settings.current_ramadan_day || 14);
-    setCutoffTime(settings.daily_cutoff_time || '21:00');
-    setBufferPct(settings.buffer_percentage ?? 5);
-    setAnnouncement(settings.announcement || '');
-    setEnableAndroidGate(Boolean(settings.enable_android_browser_gate));
-    setPlayStoreUrl(settings.play_store_url || DEFAULT_PLAY_STORE_URL);
+    if (!liveSupabase && !dirtyFields.riderPin) setRiderPin(settings.rider_pin || '1234');
+    if (!dirtyFields.startDate) setStartDate(settings.ramadan_start_date || '2026-12-04');
+    if (!dirtyFields.currentDay) setCurrentDay(settings.current_ramadan_day || 14);
+    if (!dirtyFields.cutoffTime) setCutoffTime(settings.daily_cutoff_time || '21:00');
+    if (!dirtyFields.bufferPct) setBufferPct(settings.buffer_percentage ?? 5);
+    if (!dirtyFields.announcement) setAnnouncement(settings.announcement || '');
+    if (!dirtyFields.enableAndroidGate) {
+      setEnableAndroidGate(Boolean(settings.enable_android_browser_gate));
+    }
+    if (!dirtyFields.playStoreUrl) {
+      setPlayStoreUrl(settings.play_store_url || DEFAULT_PLAY_STORE_URL);
+    }
   }, [
+    liveSupabase,
+    dirtyFields,
     settings.rider_pin,
     settings.ramadan_start_date,
     settings.current_ramadan_day,
@@ -57,18 +65,45 @@ export function AdminSettingsTab({
     settings.play_store_url,
   ]);
 
-  const handleSaveGeneral = (e) => {
+  const markDirty = (field) => setDirtyFields((prev) => ({ ...prev, [field]: true }));
+
+  const handleSaveGeneral = async (e) => {
     e.preventDefault();
-    onUpdateSettings({
-      rider_pin: riderPin.trim() || '1234',
+    setSettingsError('');
+    const trimmedPin = riderPin.trim();
+    if (trimmedPin && !/^[0-9]{4,10}$/.test(trimmedPin)) {
+      setSettingsError('Rider PIN must be 4 to 10 digits only.');
+      return;
+    }
+    if (!liveSupabase && !trimmedPin) {
+      setSettingsError('Rider PIN is required (4 to 10 digits).');
+      return;
+    }
+    const cleanPlayUrl = playStoreUrl.trim() || DEFAULT_PLAY_STORE_URL;
+    try {
+      const parsed = new URL(cleanPlayUrl);
+      if (parsed.protocol !== 'https:') throw new Error('must be https');
+    } catch {
+      setSettingsError('Google Play Store URL must start with https://');
+      return;
+    }
+    const payload = {
       ramadan_start_date: startDate,
       current_ramadan_day: Number(currentDay),
       daily_cutoff_time: cutoffTime,
-      buffer_percentage: Number(bufferPct),
+      buffer_percentage: Math.min(100, Math.max(0, Number(bufferPct) || 0)),
       announcement: announcement.trim(),
       enable_android_browser_gate: Boolean(enableAndroidGate),
-      play_store_url: playStoreUrl.trim() || DEFAULT_PLAY_STORE_URL,
-    });
+      play_store_url: cleanPlayUrl,
+    };
+    if (trimmedPin) {
+      payload.rider_pin = trimmedPin;
+    }
+    const saved = await onUpdateSettings(payload);
+    if (saved !== false) {
+      setDirtyFields({});
+      if (liveSupabase && trimmedPin) setRiderPin('');
+    }
   };
 
   return (
@@ -93,7 +128,10 @@ export function AdminSettingsTab({
             <input
               type="date"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={(e) => {
+                markDirty('startDate');
+                setStartDate(e.target.value);
+              }}
               className="fb-input font-semibold"
               required
             />
@@ -106,7 +144,10 @@ export function AdminSettingsTab({
             </label>
             <select
               value={currentDay}
-              onChange={(e) => setCurrentDay(Number(e.target.value))}
+              onChange={(e) => {
+                markDirty('currentDay');
+                setCurrentDay(Number(e.target.value));
+              }}
               className="fb-input font-bold"
             >
               {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => (
@@ -125,7 +166,10 @@ export function AdminSettingsTab({
             <input
               type="time"
               value={cutoffTime}
-              onChange={(e) => setCutoffTime(e.target.value)}
+              onChange={(e) => {
+                markDirty('cutoffTime');
+                setCutoffTime(e.target.value);
+              }}
               className="fb-input font-bold"
               required
             />
@@ -139,9 +183,12 @@ export function AdminSettingsTab({
             <input
               type="number"
               min={0}
-              max={50}
+              max={100}
               value={bufferPct}
-              onChange={(e) => setBufferPct(e.target.value)}
+              onChange={(e) => {
+                markDirty('bufferPct');
+                setBufferPct(e.target.value);
+              }}
               className="fb-input font-bold tabular-nums"
               required
             />
@@ -160,11 +207,16 @@ export function AdminSettingsTab({
           <div className="flex items-center gap-2">
             <input
               type={showPin ? 'text' : 'password'}
+              inputMode="numeric"
               value={riderPin}
-              onChange={(e) => setRiderPin(e.target.value.replace(/\s/g, ''))}
+              onChange={(e) => {
+                markDirty('riderPin');
+                setRiderPin(e.target.value.replace(/\D/g, '').slice(0, 10));
+              }}
+              placeholder={liveSupabase ? 'Leave blank to keep current PIN' : '4–10 digits'}
               maxLength={10}
-              className="fb-input w-44 font-extrabold tracking-widest tabular-nums"
-              required
+              className="fb-input w-56 font-extrabold tracking-widest tabular-nums"
+              required={!liveSupabase}
             />
             <button
               type="button"
@@ -190,7 +242,10 @@ export function AdminSettingsTab({
             {announcement ? (
               <button
                 type="button"
-                onClick={() => setAnnouncement('')}
+                onClick={() => {
+                  markDirty('announcement');
+                  setAnnouncement('');
+                }}
                 className="cursor-pointer rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-2.5 py-0.5 text-[10.5px] font-bold text-[#9E3520] hover:bg-[#EDE5D8]"
               >
                 Clear
@@ -201,7 +256,10 @@ export function AdminSettingsTab({
             id="admin-kitchen-notice"
             rows={2}
             value={announcement}
-            onChange={(e) => setAnnouncement(e.target.value)}
+            onChange={(e) => {
+              markDirty('announcement');
+              setAnnouncement(e.target.value);
+            }}
             placeholder="Optional notice shown at the top of Recipient & Rider portals (e.g. dispatch timing or weather alert)..."
             className="fb-input min-h-[68px] resize-none text-xs font-medium"
           />
@@ -214,7 +272,10 @@ export function AdminSettingsTab({
               <button
                 key={tpl}
                 type="button"
-                onClick={() => setAnnouncement(tpl)}
+                onClick={() => {
+                  markDirty('announcement');
+                  setAnnouncement(tpl);
+                }}
                 className="cursor-pointer rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-2.5 py-1 text-[10px] font-semibold text-[#5C544D] transition hover:border-[#E66B50] hover:text-[#191817]"
               >
                 + {tpl}
@@ -244,7 +305,10 @@ export function AdminSettingsTab({
               id="admin-android-gate"
               type="checkbox"
               checked={enableAndroidGate}
-              onChange={(e) => setEnableAndroidGate(e.target.checked)}
+              onChange={(e) => {
+                markDirty('enableAndroidGate');
+                setEnableAndroidGate(e.target.checked);
+              }}
               className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer rounded border-[#DFD5C5] accent-[#E66B50]"
             />
           </div>
@@ -260,12 +324,21 @@ export function AdminSettingsTab({
               id="admin-play-store-url"
               type="url"
               value={playStoreUrl}
-              onChange={(e) => setPlayStoreUrl(e.target.value)}
+              onChange={(e) => {
+                markDirty('playStoreUrl');
+                setPlayStoreUrl(e.target.value);
+              }}
               placeholder={DEFAULT_PLAY_STORE_URL}
               className="fb-input text-xs font-medium"
             />
           </div>
         </div>
+
+        {settingsError ? (
+          <div role="alert" className="rounded-2xl border border-[#E66B50]/45 bg-[#FCEAE6] px-4 py-2.5 text-xs font-semibold text-[#9E3520]">
+            {settingsError}
+          </div>
+        ) : null}
 
         <button type="submit" className="fb-btn-coral w-full text-xs">
           <Save className="h-4 w-4" />

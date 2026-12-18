@@ -95,11 +95,12 @@ export function RecipientCalendar({
       : maxPeople;
   const [draftCount, setDraftCount] = useState(initialDraftCount);
 
+  const editableOnDaysKey = editableOnDays.map((d) => d.day).join(',');
   useEffect(() => {
     if (editableOnDays.length > 0 && !editableOnDays.some((d) => d.day === Number(adjustDay))) {
       setAdjustDay(editableOnDays[0].day);
     }
-  }, [currentDay, editableOnDays.length]);
+  }, [currentDay, editableOnDaysKey, adjustDay]);
 
   const selectedDayRequestedCount =
     selectedDayMeta?.requestedCount !== null && selectedDayMeta?.requestedCount !== undefined

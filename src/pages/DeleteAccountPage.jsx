@@ -294,6 +294,7 @@ export function DeleteAccountPage() {
                     if (error) setError('');
                   }}
                   placeholder="student@gmail.com"
+                  maxLength={254}
                   className="fb-input py-3 pl-11"
                   required
                 />
@@ -315,6 +316,7 @@ export function DeleteAccountPage() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91 98765 43210"
+                  maxLength={32}
                   className="fb-input py-3 pl-11"
                 />
               </div>

@@ -153,6 +153,14 @@ export function PrivacyPolicyPage() {
               marketing networks.
             </li>
             <li>
+              <strong>Infrastructure &amp; Map Providers:</strong> Markaz Sehri uses{' '}
+              <strong>Supabase</strong> (authentication and database hosting),{' '}
+              <strong>Google Fonts</strong>, and interactive map/geocoding services (
+              <strong>Google Maps</strong>, <strong>Ola Maps</strong>, and{' '}
+              <strong>OpenStreetMap Nominatim</strong>) solely to operate sign-in, delivery pin
+              selection, and rider navigation.
+            </li>
+            <li>
               <strong>Volunteer Rider Privacy:</strong> Volunteer riders only receive approved hostel
               names, delivery pin coordinates, landmarks, hostel pickup phone numbers, and total
               meal packet counts. Individual student names, emails, and personal phone numbers are

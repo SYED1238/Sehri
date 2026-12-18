@@ -1,4 +1,4 @@
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
+import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
 import {
   deleteUserAndData,
   fetchRiderReadyDispatchesRemote,
@@ -46,8 +46,64 @@ function isTwaContext() {
 
 function buildPortalRedirectUrl(path = '/') {
   if (typeof window === 'undefined') return undefined;
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${window.location.origin}${normalizedPath}${isTwaContext() ? '?app=android' : ''}`;
+  const raw = String(path || '/').trim();
+  const safePath = raw.startsWith('/') && !raw.startsWith('//') ? raw : '/';
+  return `${window.location.origin}${safePath}${isTwaContext() ? '?app=android' : ''}`;
+}
+
+function isDemoModeAllowed() {
+  return (
+    !isSupabaseConfigured() ||
+    String(import.meta.env?.VITE_ENABLE_DEMO_MODE || '').trim() === 'true'
+  );
+}
+
+function peekOAuthTargetPortal() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const s = window.sessionStorage.getItem(OAUTH_TARGET_KEY);
+    if (s === 'admin' || s === 'recipient') return s;
+  } catch {
+    // ignore
+  }
+  try {
+    const raw = window.localStorage.getItem(OAUTH_TARGET_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        (parsed?.target === 'admin' || parsed?.target === 'recipient') &&
+        Date.now() - Number(parsed.ts || 0) < OAUTH_TARGET_TTL_MS
+      ) {
+        return parsed.target;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function simplePinFingerprint(pin) {
+  const s = String(pin || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function sanitizeOAuthErrorMessage(rawError) {
+  const text = String(rawError || '').trim();
+  if (!text) return 'Google Sign-In could not be completed. Please try again.';
+  if (/access_denied/i.test(text)) return 'Sign-in was cancelled or denied.';
+  if (/email/i.test(text) && /confirm|verif/i.test(text)) {
+    return 'Please verify your Google email address before signing in.';
+  }
+  if (/provider.*disabled|unsupported/i.test(text)) {
+    return 'Google Sign-In is currently disabled on this project.';
+  }
+  return 'Google Sign-In failed. Please try again.';
 }
 
 function setOAuthTargetPortal(targetPortal) {
@@ -137,10 +193,15 @@ function hasOAuthCallbackInUrl() {
 
 function hasStoredSupabaseSessionToken() {
   if (typeof window === 'undefined' || !isSupabaseConfigured()) return false;
+  const { projectRef } = getSupabaseConfig();
   try {
     const rawKeys = Object.keys(window.localStorage);
     return rawKeys.some((k) => {
-      if (!/^sb-.*-auth-token$/.test(k)) return false;
+      if (projectRef) {
+        if (k !== `sb-${projectRef}-auth-token`) return false;
+      } else if (!/^sb-.*-auth-token$/.test(k)) {
+        return false;
+      }
       const val = window.localStorage.getItem(k);
       return Boolean(val && val !== 'null' && val !== '{}');
     });
@@ -197,7 +258,11 @@ function readLocalAuth() {
 
 function writeLocalAuth(nextState) {
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextState));
+    try {
+      window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextState));
+    } catch {
+      // ignore storage quota/privacy mode failures
+    }
     window.dispatchEvent(new CustomEvent(AUTH_EVENT));
   } else {
     notifyAuthListeners();
@@ -207,9 +272,11 @@ function writeLocalAuth(nextState) {
 
 async function handleSupabaseSessionUpdate(event, session) {
   const nextUid = session?.user?.id || null;
+  const pendingAdminTarget = peekOAuthTargetPortal() === 'admin';
 
   // Initial duplicate event, token refreshes, and focus-triggered SIGNED_IN for the already-hydrated user do not need DB re-hydration
   if (
+    !pendingAdminTarget &&
     (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
     initialAuthHandled &&
     nextUid === lastHandledAuthUid
@@ -229,7 +296,6 @@ async function handleSupabaseSessionUpdate(event, session) {
   }
 
   initialAuthHandled = true;
-  lastHandledAuthUid = nextUid;
   liveSupabaseUser = session?.user || null;
 
   // Check if URL returned an OAuth error from Google/Supabase
@@ -238,13 +304,14 @@ async function handleSupabaseSessionUpdate(event, session) {
     const errDesc = params.get('error_description') || params.get('error');
     if (errDesc) {
       const auth = readLocalAuth();
-      writeLocalAuth({ ...auth, oauthError: errDesc });
+      writeLocalAuth({ ...auth, oauthError: sanitizeOAuthErrorMessage(errDesc) });
       cleanOAuthQueryParams();
     }
   }
 
   try {
     await refreshSupabaseData({ authSession: session || null });
+    lastHandledAuthUid = nextUid;
 
     if (!session?.user) {
       consumeOAuthTargetPortal();
@@ -278,14 +345,13 @@ async function handleSupabaseSessionUpdate(event, session) {
       session.user.user_metadata?.name ||
       userEmail.split('@')[0];
 
-    const auth = readLocalAuth();
-
     if (targetPortal === 'admin') {
       if (isAdminVerifiedInSupabase()) {
+        const latestAuth = readLocalAuth();
         oauthCallbackPending = false;
         initialAuthResolved = true;
         writeLocalAuth({
-          ...auth,
+          ...latestAuth,
           oauthError: null,
           adminSession: {
             email: userEmail,
@@ -297,10 +363,11 @@ async function handleSupabaseSessionUpdate(event, session) {
         lastHandledAuthUid = null;
         await supabase.auth.signOut();
         liveSupabaseUser = null;
+        const latestAuth = readLocalAuth();
         oauthCallbackPending = false;
         initialAuthResolved = true;
         writeLocalAuth({
-          ...auth,
+          ...latestAuth,
           adminSession: null,
           oauthError:
             'Unauthorized Admin Email. Access is restricted to registered Markaz coordinators.',
@@ -309,6 +376,7 @@ async function handleSupabaseSessionUpdate(event, session) {
       return;
     }
 
+    const auth = readLocalAuth();
     oauthCallbackPending = false;
     initialAuthResolved = true;
     writeLocalAuth({
@@ -332,6 +400,8 @@ async function handleSupabaseSessionUpdate(event, session) {
           }
         : {}),
     });
+  } catch {
+    lastHandledAuthUid = null;
   } finally {
     if (authResolveSafetyTimer) {
       clearTimeout(authResolveSafetyTimer);
@@ -498,6 +568,12 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
  * Demo/local quick sign-in fallback when Supabase schema/Google OAuth isn't enabled yet.
  */
 export function signInWithGoogle({ email, full_name }) {
+  if (!isDemoModeAllowed()) {
+    return {
+      ok: false,
+      error: 'Demo sign-in is disabled when Supabase is configured. Please use Google Sign-In.',
+    };
+  }
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!normalizedEmail || !normalizedEmail.includes('@')) {
     return { ok: false, error: 'Please provide a valid Google email address.' };
@@ -553,16 +629,26 @@ export async function deleteMyAccount(userId) {
   const targetUserId =
     userId || (auth.recipientSession?.email ? getUserByEmail(auth.recipientSession.email)?.id : null);
 
-  // TODO: SUPABASE_DELETE_ACCOUNT
-  // In production with Supabase Auth, invoke a Supabase Edge Function (using the
-  // SUPABASE_SERVICE_ROLE_KEY on the backend) to cascade-delete database rows and
-  // then delete the `auth.users` identity record:
-  //   const { error } = await supabase.functions.invoke('delete-account', {
-  //     body: { userId: targetUserId },
-  //   });
-  //   if (error) throw error;
-
-  if (targetUserId) {
+  let authIdentityDeleted = false;
+  if (supabase && isUsingLiveSupabase()) {
+    // Attempt server-side Edge Function first (purges DB rows + auth.users record)
+    const { data: fnData, error: fnError } = await supabase.functions.invoke('delete-account', {
+      body: { mode: 'self' },
+    });
+    if (!fnError && fnData?.ok) {
+      authIdentityDeleted = Boolean(fnData.auth_deleted);
+    } else {
+      const fnMsg = String(fnError?.message || '');
+      const notDeployed =
+        /not found|404|failed to send|network/i.test(fnMsg) ||
+        fnError?.context?.status === 404;
+      if (!notDeployed && fnError) {
+        throw new Error(fnError.message || 'Unable to delete account right now.');
+      }
+      // Fall back to DB RPC (purges public.users, overrides, and hostel link)
+      await deleteUserAndData(targetUserId || '__self__');
+    }
+  } else if (targetUserId) {
     await deleteUserAndData(targetUserId);
   }
 
@@ -577,18 +663,26 @@ export async function deleteMyAccount(userId) {
     await refreshSupabaseData({ authSession: null });
   }
 
+  setStoredRiderSessionPin('');
   if (typeof window !== 'undefined') {
-    window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
+    try {
+      window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
+      window.localStorage.removeItem(OAUTH_TARGET_KEY);
+    } catch {
+      // ignore storage errors
+    }
   }
 
   const latestAuth = readLocalAuth();
   writeLocalAuth({
     ...latestAuth,
     recipientSession: null,
+    adminSession: null,
+    riderSession: null,
     oauthError: null,
   });
 
-  return { ok: true, deletedUserId: targetUserId || null };
+  return { ok: true, deletedUserId: targetUserId || null, authIdentityDeleted };
 }
 
 // ============================================================================
@@ -606,6 +700,7 @@ export async function signInAdminWithMagicLink(email) {
     email: normalizedEmail,
     options: {
       emailRedirectTo: buildPortalRedirectUrl('/admin'),
+      shouldCreateUser: false,
     },
   });
   if (error) return { ok: false, error: error.message };
@@ -634,6 +729,15 @@ export function signInAdmin(email) {
       writeLocalAuth({ ...auth, oauthError: null, adminSession });
       return { ok: true, session: adminSession };
     }
+    return {
+      ok: false,
+      requiresSupabaseAuth: true,
+      error:
+        'Live Supabase mode requires signing in with Google or Magic Link using an authorized Admin email.',
+    };
+  }
+
+  if (!isDemoModeAllowed()) {
     return {
       ok: false,
       requiresSupabaseAuth: true,
@@ -677,6 +781,7 @@ export function getActiveAdminSession() {
     }
     return null;
   }
+  if (!isDemoModeAllowed()) return null;
 
   const { adminSession } = readLocalAuth();
   if (!adminSession?.email) return null;
@@ -709,8 +814,8 @@ export async function signOutAdmin() {
 
 export async function verifyRiderPin(pin) {
   const entered = String(pin || '').trim();
-  if (!entered) {
-    return { ok: false, error: 'Please enter the Rider PIN.' };
+  if (!entered || !/^[0-9]{4,10}$/.test(entered)) {
+    return { ok: false, error: 'Please enter a valid 4 to 10 digit Rider PIN.' };
   }
 
   if (isUsingLiveSupabase()) {
@@ -739,7 +844,7 @@ export async function verifyRiderPin(pin) {
   const auth = readLocalAuth();
   const riderSession = {
     unlockedAt: new Date().toISOString(),
-    verifiedPinSnapshot: expected,
+    pinFingerprint: simplePinFingerprint(expected),
   };
 
   writeLocalAuth({
@@ -752,12 +857,13 @@ export async function verifyRiderPin(pin) {
 
 export function isRiderUnlocked() {
   if (isUsingLiveSupabase()) {
-    return Boolean(getStoredRiderSessionPin());
+    const pin = getStoredRiderSessionPin();
+    return /^[0-9]{4,10}$/.test(pin);
   }
   const { riderSession } = readLocalAuth();
   if (!riderSession?.unlockedAt) return false;
   const expected = String(getSettings().rider_pin || '').trim();
-  return riderSession.verifiedPinSnapshot === expected;
+  return riderSession.pinFingerprint === simplePinFingerprint(expected);
 }
 
 export function lockRider() {

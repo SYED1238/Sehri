@@ -49,16 +49,29 @@ const DEFAULT_CENTER = [12.9716, 77.6095]; // [lat, lng]
 const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
+function isStrictFiniteCoord(value, min, max) {
+  if (value === null || value === '' || typeof value === 'boolean') return false;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= min && n <= max;
+}
+
+function isStrictLatLng(lat, lng) {
+  return isStrictFiniteCoord(lat, -90, 90) && isStrictFiniteCoord(lng, -180, 180);
+}
+
 function escapeHtml(str) {
-  return String(str || '')
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function sanitizeTel(phone) {
-  return String(phone || '').replace(/[^+\d]/g, '');
+  const firstSegment = String(phone || '').split(/[/,;]+/)[0] || '';
+  const cleaned = firstSegment.replace(/[^+\d]/g, '');
+  return /\d{7,}/.test(cleaned) ? cleaned : '';
 }
 
 function isWebGLAvailable() {
@@ -271,13 +284,15 @@ function buildPopupElement(m, { showDirectionsLink, isSelected, onSelectMarker }
   }
 
   if (showDirectionsLink) {
-    if (m.pickup_phone || m.pickup_phone_2) {
+    const tel1 = sanitizeTel(m.pickup_phone);
+    const tel2 = sanitizeTel(m.pickup_phone_2);
+    if (tel1 || tel2) {
       html += `<div style="display:flex;gap:6px;margin-top:8px;">`;
-      if (m.pickup_phone) {
-        html += `<a href="tel:${escapeHtml(sanitizeTel(m.pickup_phone))}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;border-radius:9999px;border:1px solid #DFD5C5;background:#EDE5D8;padding:6px 10px;font-size:10.5px;font-weight:700;color:#191817;text-decoration:none;">Call 1</a>`;
+      if (tel1) {
+        html += `<a href="tel:${escapeHtml(tel1)}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;border-radius:9999px;border:1px solid #DFD5C5;background:#EDE5D8;padding:6px 10px;font-size:10.5px;font-weight:700;color:#191817;text-decoration:none;">Call 1</a>`;
       }
-      if (m.pickup_phone_2) {
-        html += `<a href="tel:${escapeHtml(sanitizeTel(m.pickup_phone_2))}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;border-radius:9999px;border:1px solid #DFD5C5;background:#EDE5D8;padding:6px 10px;font-size:10.5px;font-weight:700;color:#191817;text-decoration:none;">Call 2</a>`;
+      if (tel2) {
+        html += `<a href="tel:${escapeHtml(tel2)}" style="flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;border-radius:9999px;border:1px solid #DFD5C5;background:#EDE5D8;padding:6px 10px;font-size:10.5px;font-weight:700;color:#191817;text-decoration:none;">Call 2</a>`;
       }
       html += `</div>`;
     }
@@ -358,7 +373,9 @@ export function MapPlaceSearchBar({
   }, [query, biasCenter?.lat, biasCenter?.lng]);
 
   const handleChoose = (item) => {
-    skipNextSearchRef.current = true;
+    if (item.mainText !== query) {
+      skipNextSearchRef.current = true;
+    }
     setQuery(item.mainText);
     setOpen(false);
     onSelectPlace?.(item);
@@ -474,9 +491,14 @@ function LeafletBoundsController({
         triggerOpenPopup();
         return undefined;
       }
+      const onDragStart = () => {
+        map.off('moveend', triggerOpenPopup);
+      };
+      map.once('dragstart', onDragStart);
       map.once('moveend', triggerOpenPopup);
       map.flyTo(targetLatLng, nextZoom, { duration: 0.55 });
       return () => {
+        map.off('dragstart', onDragStart);
         map.off('moveend', triggerOpenPopup);
       };
     }
@@ -739,9 +761,7 @@ function InteractivePickerCanvas({
     const map = mapRef.current;
     if (!map) return;
 
-    const validRefs = referenceMarkers.filter(
-      (rm) => Number.isFinite(Number(rm.lat)) && Number.isFinite(Number(rm.lng))
-    );
+    const validRefs = referenceMarkers.filter((rm) => isStrictLatLng(rm?.lat, rm?.lng));
 
     if (engine === 'google' && googleMapsApi) {
       refMarkersRef.current.forEach((m) => m.setMap?.(null));
@@ -798,7 +818,9 @@ function InteractivePickerCanvas({
             lng={validLng}
           />
         )}
-        {referenceMarkers.map((rm) => (
+        {referenceMarkers
+          .filter((rm) => isStrictLatLng(rm?.lat, rm?.lng))
+          .map((rm) => (
           <Marker
             key={`ref-${rm.id}`}
             position={[Number(rm.lat), Number(rm.lng)]}
@@ -847,7 +869,7 @@ function InteractivePickerCanvas({
           <span>Loading Google Maps...</span>
         </div>
       ) : null}
-      <div ref={containerRef} className="h-full w-full" />
+      <div key={engine} ref={containerRef} className="h-full w-full" />
     </div>
   );
 }
@@ -871,8 +893,8 @@ export function LocationPickerMap({
   label = 'Selected Hostel Pin',
   referenceMarkers = [],
 }) {
-  const validLat = Number.isFinite(Number(lat)) ? Number(lat) : DEFAULT_CENTER[0];
-  const validLng = Number.isFinite(Number(lng)) ? Number(lng) : DEFAULT_CENTER[1];
+  const validLat = isStrictFiniteCoord(lat, -90, 90) ? Number(lat) : DEFAULT_CENTER[0];
+  const validLng = isStrictFiniteCoord(lng, -180, 180) ? Number(lng) : DEFAULT_CENTER[1];
 
   const { engine, googleMapsApi, downgradeFromGoogle, downgradeToLeaflet } = useMapEngine();
   const [locating, setLocating] = useState(false);
@@ -902,6 +924,7 @@ export function LocationPickerMap({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
+        applyPendingResolveRef.current = false;
         setFullscreenOpen(false);
       }
     };
@@ -924,6 +947,7 @@ export function LocationPickerMap({
       return;
     }
 
+    setResolvedPlace(null);
     setResolving(true);
     const info = await reverseGeocode(cleanLat, cleanLng);
     if (seq !== geocodeSeqRef.current) return;
@@ -936,6 +960,7 @@ export function LocationPickerMap({
         onPlaceDetailsRef.current?.({ lat: cleanLat, lng: cleanLng, ...info });
       }
     } else {
+      setResolvedPlace(null);
       applyPendingResolveRef.current = false;
     }
   }, []);
@@ -945,11 +970,13 @@ export function LocationPickerMap({
       setGeoMsg('Geolocation is unavailable in this browser.');
       return;
     }
+    const startSeq = geocodeSeqRef.current;
     setLocating(true);
     setGeoMsg('');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setLocating(false);
+        if (geocodeSeqRef.current !== startSeq) return;
         void handleCoordsSelected(pos.coords.latitude, pos.coords.longitude);
       },
       () => {
@@ -1300,10 +1327,7 @@ export function HostelsOverviewMap({
   tempPin = null,
 }) {
   const validMarkers = useMemo(
-    () =>
-      markers.filter(
-        (m) => Number.isFinite(Number(m.lat)) && Number.isFinite(Number(m.lng))
-      ),
+    () => markers.filter((m) => isStrictLatLng(m?.lat, m?.lng)),
     [markers]
   );
 
@@ -1336,7 +1360,7 @@ export function HostelsOverviewMap({
 
   const focusMarker = useCallback(
     (marker, { openPopup = false } = {}) => {
-      if (!marker || !Number.isFinite(Number(marker.lat)) || !Number.isFinite(Number(marker.lng))) {
+      if (!marker || !isStrictLatLng(marker.lat, marker.lng)) {
         return;
       }
       flySeqRef.current += 1;
@@ -1540,7 +1564,7 @@ export function HostelsOverviewMap({
   const markersSignature = validMarkers
     .map(
       (m) =>
-        `${m.id}:${Number(m.lat).toFixed(4)},${Number(m.lng).toFixed(4)}:${m.badgeText || ''}:${m.pulse ? 1 : 0}`
+        `${m.id}:${Number(m.lat).toFixed(6)},${Number(m.lng).toFixed(6)}:${m.name || ''}:${m.shortLabel || ''}:${m.address || ''}:${m.landmark || ''}:${m.pickup_phone || ''}:${m.pickup_phone_2 || ''}:${m.parentName || ''}:${m.color || ''}:${m.badgeText || ''}:${m.pulse ? 1 : 0}`
     )
     .join('|');
 
@@ -1796,7 +1820,7 @@ export function HostelsOverviewMap({
                 <span>Loading Google Maps...</span>
               </div>
             ) : null}
-            <div ref={containerRef} className="h-full w-full" />
+            <div key={engine} ref={containerRef} className="h-full w-full" />
           </div>
         ) : (
           <MapContainer
@@ -1896,9 +1920,9 @@ export function HostelsOverviewMap({
                       ) : null}
                       {showDirectionsLink ? (
                         <div className="space-y-1.5 pt-1">
-                          {m.pickup_phone || m.pickup_phone_2 ? (
+                          {sanitizeTel(m.pickup_phone) || sanitizeTel(m.pickup_phone_2) ? (
                             <div className="flex flex-wrap gap-1.5">
-                              {m.pickup_phone ? (
+                              {sanitizeTel(m.pickup_phone) ? (
                                 <a
                                   href={`tel:${sanitizeTel(m.pickup_phone)}`}
                                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-2.5 py-1.5 text-[10.5px] font-bold text-[#191817]"
@@ -1906,7 +1930,7 @@ export function HostelsOverviewMap({
                                   <span>Call 1</span>
                                 </a>
                               ) : null}
-                              {m.pickup_phone_2 ? (
+                              {sanitizeTel(m.pickup_phone_2) ? (
                                 <a
                                   href={`tel:${sanitizeTel(m.pickup_phone_2)}`}
                                   className="inline-flex flex-1 items-center justify-center gap-1 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-2.5 py-1.5 text-[10.5px] font-bold text-[#191817]"

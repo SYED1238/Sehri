@@ -101,8 +101,12 @@ export function AdminPortal() {
   };
 
   const handleSignOut = async () => {
-    await signOutAdmin();
-    showToast('Signed out of Admin Portal', { type: 'amber' });
+    try {
+      await signOutAdmin();
+      showToast('Signed out of Admin Portal', { type: 'amber' });
+    } catch (err) {
+      showToast(err?.message || 'Unable to sign out right now.', { type: 'error' });
+    }
   };
 
   const handleManualRefresh = async () => {
@@ -146,7 +150,11 @@ export function AdminPortal() {
       <AdminLoginGate
         backend={backend}
         oauthError={auth.oauthError}
-        demoAuthorizedEmails={settings.authorized_admin_emails || ['admin@markaz.org']}
+        demoAuthorizedEmails={
+          backend.mode === 'local_fallback'
+            ? settings.authorized_admin_emails || ['admin@markaz.org']
+            : []
+        }
         onLogin={handleLogin}
         onGoogleLogin={() => signInWithGoogleOAuth('admin')}
         onMagicLinkLogin={signInAdminWithMagicLink}
@@ -181,10 +189,10 @@ export function AdminPortal() {
     try {
       const result = await fn();
       if (successMsg) showToast(successMsg, { type: 'success' });
-      return result;
+      return result === undefined ? true : result;
     } catch (err) {
       showToast(err?.message || 'Action failed. Check admin permissions.', { type: 'error' });
-      return null;
+      return false;
     }
   };
 
@@ -405,19 +413,21 @@ export function AdminPortal() {
           summary={summary}
           users={db.users}
           onCreateHostel={(data) =>
-            void runAction(async () => {
+            runAction(async () => {
               const h = await createHostel(data);
               showToast(`Added hostel: ${h.name}`, { type: 'success' });
+              return h;
             })
           }
           onUpdateHostel={(id, updates) =>
-            void runAction(async () => {
+            runAction(async () => {
               const h = await updateHostel(id, updates);
               showToast(`Updated ${h?.name || 'hostel'}`, { type: 'success' });
+              return h;
             })
           }
           onDeleteHostel={(id) =>
-            void runAction(async () => {
+            runAction(async () => {
               await deleteHostel(id);
               showToast('Hostel removed', { type: 'amber' });
             })
@@ -492,7 +502,9 @@ export function AdminPortal() {
           }}
           onUpdateCategory={async (id, payload) => {
             const updated = await updateInventoryCategory(id, payload);
-            showToast(`Renamed category to ${updated?.name || payload.name}`, { type: 'success' });
+            if (updated) {
+              showToast(`Renamed category to ${updated.name}`, { type: 'success' });
+            }
             return updated;
           }}
           onDeleteCategory={(id) =>
@@ -547,7 +559,7 @@ export function AdminPortal() {
           currentAdminEmail={adminSession.email}
           liveSupabase={isUsingLiveSupabase()}
           onUpdateSettings={(partial, msg) =>
-            void runAction(
+            runAction(
               () => updateSettings(partial),
               msg || 'System settings updated'
             )
@@ -573,7 +585,7 @@ export function AdminPortal() {
           currentAdminEmail={adminSession.email}
           compact={true}
           onUpdateSettings={(partial, msg) =>
-            void runAction(
+            runAction(
               () => updateSettings(partial),
               msg || 'Authorized admin emails updated'
             )

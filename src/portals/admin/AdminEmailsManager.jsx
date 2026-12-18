@@ -10,7 +10,7 @@ export function AdminEmailsManager({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [error, setError] = useState('');
 
-  const handleAddAdminEmails = (e) => {
+  const handleAddAdminEmails = async (e) => {
     e.preventDefault();
     setError('');
     const candidates = newAdminEmail
@@ -40,15 +40,23 @@ export function AdminEmailsManager({
     const nextList = Array.from(
       new Set([...authorizedEmails.map((em) => String(em || '').toLowerCase()), ...fresh])
     );
-    onUpdateSettings(
+    const saved = await onUpdateSettings(
       { authorized_admin_emails: nextList },
       `Added ${fresh.join(', ')} — they can now sign into Admin Portal`
     );
-    setNewAdminEmail('');
+    if (saved !== false) {
+      setNewAdminEmail('');
+    }
   };
 
   const handleRemoveAdminEmail = (emailToRemove) => {
     if (authorizedEmails.length <= 1) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Remove admin portal access for ${emailToRemove}?`)
+    ) {
+      return;
+    }
     const nextList = authorizedEmails.filter(
       (e) => String(e || '').toLowerCase() !== String(emailToRemove || '').toLowerCase()
     );

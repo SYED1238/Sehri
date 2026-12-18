@@ -144,14 +144,42 @@ function makeOlaRequestHeaders() {
   return headers;
 }
 
+function isValidLatLngPair(lat, lng) {
+  if (lat === null || lat === '' || typeof lat === 'boolean') return false;
+  if (lng === null || lng === '' || typeof lng === 'boolean') return false;
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  return (
+    Number.isFinite(nLat) &&
+    Number.isFinite(nLng) &&
+    nLat >= -90 &&
+    nLat <= 90 &&
+    nLng >= -180 &&
+    nLng <= 180
+  );
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Append api_key cleanly to any olamaps.io URL for MapLibre GL transformRequest.
+ * Append api_key cleanly to any https://*.olamaps.io URL for MapLibre GL transformRequest.
  */
 export function transformOlaMapUrl(url) {
   if (!OLA_API_KEY) return { url };
   try {
     const parsed = new URL(url);
-    if (parsed.hostname.endsWith('olamaps.io')) {
+    const isOlaHost =
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'olamaps.io' || parsed.hostname.endsWith('.olamaps.io'));
+    if (isOlaHost) {
       if (!parsed.searchParams.has('api_key')) {
         parsed.searchParams.set('api_key', OLA_API_KEY);
       }
@@ -366,14 +394,17 @@ export async function searchPlaces(query, biasCenter = { lat: 12.9716, lng: 77.6
       if (Number.isFinite(biasCenter?.lat) && Number.isFinite(biasCenter?.lng)) {
         params.set('location', `${biasCenter.lat},${biasCenter.lng}`);
       }
-      const res = await fetch(`https://api.olamaps.io/places/v1/autocomplete?${params.toString()}`, {
-        headers: makeOlaRequestHeaders(),
-      });
+      const res = await fetchWithTimeout(
+        `https://api.olamaps.io/places/v1/autocomplete?${params.toString()}`,
+        { headers: makeOlaRequestHeaders() }
+      );
       if (res.ok) {
         const json = await res.json();
         const preds = Array.isArray(json?.predictions) ? json.predictions : [];
         const mapped = preds
-          .filter((p) => Number.isFinite(Number(p?.geometry?.location?.lat)))
+          .filter((p) =>
+            isValidLatLngPair(p?.geometry?.location?.lat, p?.geometry?.location?.lng)
+          )
           .map((p) => ({
             id: p.place_id || p.reference || `${p.geometry.location.lat},${p.geometry.location.lng}`,
             mainText:
@@ -401,18 +432,22 @@ export async function searchPlaces(query, biasCenter = { lat: 12.9716, lng: 77.6
       limit: '6',
       addressdetails: '1',
     });
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`);
+    const res = await fetchWithTimeout(
+      `https://nominatim.openstreetmap.org/search?${params.toString()}`
+    );
     if (!res.ok) return [];
     const list = await res.json();
-    return (Array.isArray(list) ? list : []).map((item) => ({
-      id: String(item.place_id),
-      mainText: item.name || item.display_name?.split(',')[0] || q,
-      secondaryText: item.display_name || '',
-      description: item.display_name || '',
-      lat: Number(item.lat),
-      lng: Number(item.lon),
-      source: 'osm',
-    }));
+    return (Array.isArray(list) ? list : [])
+      .filter((item) => isValidLatLngPair(item?.lat, item?.lon))
+      .map((item) => ({
+        id: String(item.place_id),
+        mainText: item.name || item.display_name?.split(',')[0] || q,
+        secondaryText: item.display_name || '',
+        description: item.display_name || '',
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        source: 'osm',
+      }));
   } catch {
     return [];
   }
@@ -453,9 +488,9 @@ function parseGoogleGeocodeResult(first) {
  * Tries Google Maps Geocoder first when configured, then Ola Maps, then OSM Nominatim.
  */
 export async function reverseGeocode(lat, lng) {
+  if (!isValidLatLngPair(lat, lng)) return null;
   const numLat = Number(lat);
   const numLng = Number(lng);
-  if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) return null;
 
   if (isGoogleMapsConfigured()) {
     try {
@@ -481,7 +516,7 @@ export async function reverseGeocode(lat, lng) {
         latlng: `${numLat},${numLng}`,
         api_key: OLA_API_KEY,
       });
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://api.olamaps.io/places/v1/reverse-geocode?${params.toString()}`,
         { headers: makeOlaRequestHeaders() }
       );
@@ -518,7 +553,7 @@ export async function reverseGeocode(lat, lng) {
   }
 
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
         numLat
       )}&lon=${encodeURIComponent(numLng)}`
@@ -539,12 +574,14 @@ export async function reverseGeocode(lat, lng) {
 }
 
 export function getGoogleMapsSearchUrl(lat, lng) {
+  if (!isValidLatLngPair(lat, lng)) return 'https://www.google.com/maps';
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
     `${Number(lat)},${Number(lng)}`
   )}`;
 }
 
 export function getGoogleMapsDirectionsUrl(lat, lng) {
+  if (!isValidLatLngPair(lat, lng)) return 'https://www.google.com/maps';
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
     `${Number(lat)},${Number(lng)}`
   )}`;
@@ -554,16 +591,18 @@ export function getGoogleMapsDirectionsUrl(lat, lng) {
  * Great-circle Haversine distance in kilometers between two lat/lng points.
  */
 export function getDistanceKm(lat1, lng1, lat2, lng2) {
+  if (!isValidLatLngPair(lat1, lng1) || !isValidLatLngPair(lat2, lng2)) return NaN;
   const toRad = (deg) => (deg * Math.PI) / 180;
   const R = 6371;
   const dLat = toRad(Number(lat2) - Number(lat1));
   const dLng = toRad(Number(lng2) - Number(lng1));
-  const a =
+  const aRaw =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos(toRad(Number(lat1))) *
       Math.cos(toRad(Number(lat2))) *
       Math.sin(dLng / 2) *
       Math.sin(dLng / 2);
+  const a = Math.max(0, Math.min(1, aRaw));
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
@@ -575,17 +614,22 @@ export function optimizeHostelStopOrder(items, originCoords = null) {
   const remaining = [...items];
   const ordered = [];
 
-  let curLat = Number.isFinite(originCoords?.lat) ? Number(originCoords.lat) : null;
-  let curLng = Number.isFinite(originCoords?.lng) ? Number(originCoords.lng) : null;
+  let curLat = isValidLatLngPair(originCoords?.lat, originCoords?.lng)
+    ? Number(originCoords.lat)
+    : null;
+  let curLng = isValidLatLngPair(originCoords?.lat, originCoords?.lng)
+    ? Number(originCoords.lng)
+    : null;
 
   while (remaining.length > 0) {
     let bestIdx = 0;
     if (curLat !== null && curLng !== null) {
       let bestDist = Infinity;
       for (let i = 0; i < remaining.length; i += 1) {
-        const h = remaining[i].hostel;
+        const h = remaining[i]?.hostel;
+        if (!h || !isValidLatLngPair(h.lat, h.lng)) continue;
         const d = getDistanceKm(curLat, curLng, h.lat, h.lng);
-        if (d < bestDist) {
+        if (Number.isFinite(d) && d < bestDist) {
           bestDist = d;
           bestIdx = i;
         }
@@ -593,8 +637,13 @@ export function optimizeHostelStopOrder(items, originCoords = null) {
     }
     const [picked] = remaining.splice(bestIdx, 1);
     ordered.push(picked);
-    curLat = Number(picked.hostel.lat);
-    curLng = Number(picked.hostel.lng);
+    if (picked?.hostel && isValidLatLngPair(picked.hostel.lat, picked.hostel.lng)) {
+      curLat = Number(picked.hostel.lat);
+      curLng = Number(picked.hostel.lng);
+    } else {
+      curLat = null;
+      curLng = null;
+    }
   }
   return ordered;
 }
@@ -603,13 +652,16 @@ export function optimizeHostelStopOrder(items, originCoords = null) {
  * Build a multi-stop Google Maps directions URL (up to 9 waypoints + final destination).
  */
 export function getGoogleMapsMultiStopUrl(stops, originCoords = null) {
-  if (!Array.isArray(stops) || stops.length === 0) return 'https://www.google.com/maps';
-  if (stops.length === 1) {
-    const only = stops[0];
+  const validStops = (Array.isArray(stops) ? stops : []).filter((s) =>
+    isValidLatLngPair(s?.lat, s?.lng)
+  );
+  if (validStops.length === 0) return 'https://www.google.com/maps';
+  if (validStops.length === 1) {
+    const only = validStops[0];
     return getGoogleMapsDirectionsUrl(only.lat, only.lng);
   }
 
-  const capped = stops.slice(0, 10);
+  const capped = validStops.slice(0, 10);
   const destination = capped[capped.length - 1];
   const waypoints = capped.slice(0, -1).map((s) => `${Number(s.lat)},${Number(s.lng)}`);
 
@@ -621,7 +673,7 @@ export function getGoogleMapsMultiStopUrl(stops, originCoords = null) {
   if (waypoints.length > 0) {
     params.set('waypoints', waypoints.join('|'));
   }
-  if (Number.isFinite(originCoords?.lat) && Number.isFinite(originCoords?.lng)) {
+  if (isValidLatLngPair(originCoords?.lat, originCoords?.lng)) {
     params.set('origin', `${Number(originCoords.lat)},${Number(originCoords.lng)}`);
   }
   return `https://www.google.com/maps/dir/?${params.toString()}`;
@@ -631,9 +683,16 @@ export function getGoogleMapsMultiStopUrl(stops, originCoords = null) {
  * Normalize phone number and build a pre-filled WhatsApp click-to-chat URL.
  */
 export function buildWhatsAppUrl(phone, text = '') {
-  const digits = String(phone || '').replace(/[^\d]/g, '');
-  if (!digits) return '';
-  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  // If someone entered dual numbers separated by /, comma, or semicolon, use the first
+  const firstSegment = String(phone || '').split(/[/,;]+/)[0] || '';
+  const digits = firstSegment.replace(/[^\d]/g, '');
+  if (digits.length < 10 || digits.length > 15) return '';
+  let normalized = digits;
+  if (digits.length === 10) {
+    normalized = `91${digits}`;
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    normalized = `91${digits.slice(1)}`;
+  }
   const query = text ? `?text=${encodeURIComponent(text)}` : '';
   return `https://wa.me/${normalized}${query}`;
 }

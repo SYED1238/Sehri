@@ -25,7 +25,7 @@ import {
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import { AnnouncementBanner } from '../components/GlassUI';
-import { getReadyDispatchesForRider } from '../services/dataService';
+import { getReadyDispatchesForRider, isUsingLiveSupabase } from '../services/dataService';
 import { isRiderUnlocked, lockRider, verifyRiderPin } from '../services/authService';
 import {
   buildWhatsAppUrl,
@@ -37,11 +37,19 @@ import {
 import { parseHostelMeta } from '../utils/hostelUtils';
 import { formatTimestampTime, getGregorianDateForRamadanDay } from '../utils/dateUtils';
 
+let sharedAudioCtx = null;
+
 function playReadyChime() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
     const notes = [587.33, 880]; // D5 -> A5 gentle double chime
     notes.forEach((freq, idx) => {
@@ -247,13 +255,19 @@ function RiderPinGate({ onUnlock }) {
           <span>{checking ? 'Verifying PIN...' : 'Unlock Rider View'}</span>
         </button>
 
-        <p className="text-center text-[11px] font-medium text-[#5C544D]">
-          Default demo PIN:{' '}
-          <code className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-2.5 py-0.5 font-bold text-[#191817]">
-            1234
-          </code>{' '}
-          (configurable in Admin Settings)
-        </p>
+        {!isUsingLiveSupabase() ? (
+          <p className="text-center text-[11px] font-medium text-[#5C544D]">
+            Default demo PIN:{' '}
+            <code className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-2.5 py-0.5 font-bold text-[#191817]">
+              1234
+            </code>{' '}
+            (configurable in Admin Settings)
+          </p>
+        ) : (
+          <p className="text-center text-[11px] font-medium text-[#5C544D]">
+            Contact the Markaz Coordinator if you need the active Rider PIN.
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-[#DFD5C5] pt-4 text-[11px] font-medium text-[#82786F]">
           <Link to="/privacy-policy" className="transition hover:text-[#191817] hover:underline">
@@ -282,7 +296,7 @@ export function RiderPortal() {
   const [checkedIds, setCheckedIds] = useState(() =>
     riderData ? readLocalChecks(riderData.currentRamadanDay) : []
   );
-  const prevReadyCountRef = useRef(riderData ? riderData.readyItems.length : 0);
+  const prevReadyCountRef = useRef(null);
 
   useEffect(() => {
     if (!unlocked || !riderData) return;
@@ -291,11 +305,11 @@ export function RiderPortal() {
 
   useEffect(() => {
     if (!unlocked || !riderData) {
-      prevReadyCountRef.current = 0;
+      prevReadyCountRef.current = null;
       return;
     }
     const nextCount = riderData.readyItems.length;
-    if (nextCount > prevReadyCountRef.current) {
+    if (prevReadyCountRef.current !== null && nextCount > prevReadyCountRef.current) {
       if (soundEnabled) playReadyChime();
       showToast(`${nextCount} hostel(s) now READY for Sehri delivery!`, {
         type: 'success',
@@ -578,7 +592,7 @@ export function RiderPortal() {
                               Ready for Delivery
                             </span>
                           )}
-                          {distKm !== null ? (
+                          {distKm !== null && Number.isFinite(distKm) ? (
                             <span className="rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-2 py-0.5 text-[10px] font-bold text-[#5C544D] tabular-nums">
                               {distKm.toFixed(1)} km away
                             </span>

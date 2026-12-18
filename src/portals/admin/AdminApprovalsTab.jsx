@@ -22,7 +22,9 @@ import { formatGenderLabel, formatStudentAcademicLine } from '../../utils/studen
 function formatRequestTime(iso) {
   if (!iso) return 'Just now';
   try {
-    return new Date(iso).toLocaleString(undefined, {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return 'Unknown';
+    return dt.toLocaleString(undefined, {
       month: 'short',
       day: 'numeric',
       hour: 'numeric',
@@ -571,7 +573,17 @@ export function AdminApprovalsTab({
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => onApproveAndPurgeDeletion?.(req)}
+                        onClick={() => {
+                          if (
+                            typeof window !== 'undefined' &&
+                            !window.confirm(
+                              `Permanently purge all account data for ${req.email}? This cannot be undone.`
+                            )
+                          ) {
+                            return;
+                          }
+                          onApproveAndPurgeDeletion?.(req);
+                        }}
                         className="inline-flex min-h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#DC2626] px-4 py-2 text-xs font-bold text-white shadow-[0_10px_20px_-10px_rgba(220,38,38,0.7)] transition hover:bg-[#B91C1C]"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -581,7 +593,17 @@ export function AdminApprovalsTab({
                       {onDismissDeletionRequest ? (
                         <button
                           type="button"
-                          onClick={() => onDismissDeletionRequest(req)}
+                          onClick={() => {
+                            if (
+                              typeof window !== 'undefined' &&
+                              !window.confirm(
+                                `Dismiss the deletion request for ${req.email} without purging data?`
+                              )
+                            ) {
+                              return;
+                            }
+                            onDismissDeletionRequest(req);
+                          }}
                           className="fb-btn-cream min-h-[42px] px-3.5 text-xs text-[#5C544D]"
                           title="Dismiss request without purge action"
                         >

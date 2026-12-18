@@ -144,26 +144,37 @@ function emitDataChange(crossTabType = 'sync') {
 
 function generateId(prefix) {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+    return `${prefix}-${crypto.randomUUID().replace(/-/g, '')}`;
   }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isSafeHttpsUrl(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function isMissingColumnError(error, columnName) {
   const msg = String(error?.message || '').toLowerCase();
   const code = String(error?.code || '');
+  if (!columnName) return code === '42703' || code === 'PGRST204';
   return (
-    (code === '42703' || code === 'PGRST204' || msg.includes('schema cache')) &&
-    (!columnName || msg.includes(columnName.toLowerCase()))
+    (code === '42703' || code === 'PGRST204') &&
+    msg.includes(columnName.toLowerCase())
   );
 }
 
 function isMissingFunctionError(error, fnName) {
   const msg = String(error?.message || '').toLowerCase();
   const code = String(error?.code || '');
+  if (!fnName) return code === 'PGRST202' || code === '42883';
   return (
-    (code === 'PGRST202' || code === '42883' || msg.includes('could not find the function') || msg.includes('schema cache')) &&
-    (!fnName || msg.includes(fnName.toLowerCase()))
+    (code === 'PGRST202' || code === '42883' || msg.includes('could not find the function')) &&
+    msg.includes(fnName.toLowerCase())
   );
 }
 
@@ -380,20 +391,6 @@ function readLocalDb() {
       }
       return u;
     });
-    const existingAdmins = Array.isArray(parsed.app_settings.authorized_admin_emails)
-      ? parsed.app_settings.authorized_admin_emails
-      : [];
-    if (
-      !parsed.app_settings._admin_12328_added &&
-      !existingAdmins.some((e) => String(e).toLowerCase() === 'syedhamza12328@gmail.com')
-    ) {
-      parsed.app_settings = {
-        ...parsed.app_settings,
-        authorized_admin_emails: [...existingAdmins, 'syedhamza12328@gmail.com'],
-        _admin_12328_added: true,
-      };
-      migrated = true;
-    }
     if (
       parsed.app_settings.enable_android_browser_gate === undefined ||
       parsed.app_settings.play_store_url === undefined
@@ -458,10 +455,14 @@ export function getStoredRiderSessionPin() {
 
 export function setStoredRiderSessionPin(pin) {
   if (typeof window === 'undefined') return;
-  if (pin) {
-    window.sessionStorage.setItem(RIDER_PIN_STORAGE_KEY, String(pin));
-  } else {
-    window.sessionStorage.removeItem(RIDER_PIN_STORAGE_KEY);
+  try {
+    if (pin) {
+      window.sessionStorage.setItem(RIDER_PIN_STORAGE_KEY, String(pin));
+    } else {
+      window.sessionStorage.removeItem(RIDER_PIN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
   }
   if (backendState.schemaReady) {
     syncRealtimeSubscriptions();
@@ -538,19 +539,22 @@ async function checkGoogleProviderSetting() {
 
 async function broadcastSyncSignal(eventName) {
   if (!supabase || !isUsingLiveSupabase()) return;
+  let tempChannel = null;
   try {
     const ch = riderBroadcastChannel || supabase.channel(RIDER_SYNC_CHANNEL_NAME);
+    if (!riderBroadcastChannel) tempChannel = ch;
     const payload = { ts: Date.now() };
     if (ch.state === 'joined') {
       await ch.send({ type: 'broadcast', event: eventName, payload });
     } else if (typeof ch.httpSend === 'function') {
       await ch.httpSend(eventName, payload);
-      if (!riderBroadcastChannel) {
-        void supabase.removeChannel(ch);
-      }
     }
   } catch {
     // non-fatal; postgres_changes + visibility sync remain active
+  } finally {
+    if (tempChannel) {
+      void supabase.removeChannel(tempChannel);
+    }
   }
 }
 
@@ -608,7 +612,7 @@ async function flushScopedRealtimeSync() {
       if (!riderRes.error && riderRes.data) {
         nextCache = applyRiderPayload(nextCache, riderRes.data);
         changed = true;
-      } else if (riderRes.error) {
+      } else if (riderRes.error && String(riderRes.error.code || '') === '28000') {
         setStoredRiderSessionPin('');
       }
     }
@@ -889,25 +893,34 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           : Promise.resolve(null)
       : Promise.resolve(null);
 
+    const fetchPublicHostels = () =>
+      supabase
+        .rpc('get_public_approved_hostels')
+        .then((res) => {
+          if (res.error && isMissingFunctionError(res.error, 'get_public_approved_hostels')) {
+            return supabase
+              .from('hostels')
+              .select(PUBLIC_HOSTEL_COLUMNS)
+              .order('created_at', { ascending: true })
+              .limit(500);
+          }
+          return res;
+        });
+
     const [googleEnabled, configRes, session, prefetchedUserRes, prefetchedHostelsRes] =
       await Promise.all([
         checkGoogleProviderSetting(),
         supabase.rpc('get_public_app_config'),
         sessionPromise,
         prefetchUserPromise,
-        shouldFetchPublicHostels
-          ? supabase
-              .from('hostels')
-              .select(PUBLIC_HOSTEL_COLUMNS)
-              .order('created_at', { ascending: true })
-              .limit(500)
-          : Promise.resolve(null),
+        shouldFetchPublicHostels ? fetchPublicHostels() : Promise.resolve(null),
       ]);
 
     if (configRes.error) {
       backendState = {
-        mode: 'local_fallback',
+        mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
         schemaReady: false,
+        inventorySchemaReady: backendState.inventorySchemaReady,
         googleOAuthEnabled: googleEnabled,
         lastError: configRes.error.message,
         hydrating: false,
@@ -990,11 +1003,28 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           remoteCache.hostels.some((h) => h.id === linkedUser?.hostel_id && h.status === 'pending')));
 
     if (needsSecondPassHostels) {
-      const hostelsRes = await supabase
-        .from('hostels')
-        .select(isAdmin ? ADMIN_HOSTEL_COLUMNS : PUBLIC_HOSTEL_COLUMNS)
-        .order('created_at', { ascending: true })
-        .limit(500);
+      let hostelsRes;
+      if (isAdmin) {
+        hostelsRes = await supabase
+          .from('hostels')
+          .select(ADMIN_HOSTEL_COLUMNS)
+          .order('created_at', { ascending: true })
+          .limit(500);
+      } else {
+        hostelsRes = await supabase.rpc('get_my_assigned_hostel');
+        if (hostelsRes.error && isMissingFunctionError(hostelsRes.error, 'get_my_assigned_hostel')) {
+          hostelsRes = await supabase
+            .from('hostels')
+            .select(PUBLIC_HOSTEL_COLUMNS)
+            .order('created_at', { ascending: true })
+            .limit(500);
+        } else if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
+          // Merge caller's assigned hostel into public approved list
+          const byId = new Map(nextCache.hostels.map((h) => [h.id, h]));
+          for (const row of hostelsRes.data) byId.set(row.id, row);
+          hostelsRes = { data: Array.from(byId.values()), error: null };
+        }
+      }
       if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
         nextCache.hostels = hostelsRes.data;
         hostelsLastSyncedAt = Date.now();
@@ -1013,7 +1043,12 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
                 .limit(2000)
             ),
             supabase.from('availability_overrides').select(OVERRIDE_COLUMNS).limit(10000),
-            supabase.from('daily_dispatches').select(DISPATCH_COLUMNS).limit(1000),
+            supabase
+              .from('daily_dispatches')
+              .select(DISPATCH_COLUMNS)
+              .order('ramadan_day', { ascending: false })
+              .order('hostel_id', { ascending: true })
+              .limit(1000),
             supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
             supabase
               .from('deletion_requests')
@@ -1046,10 +1081,12 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
             play_store_url: DEFAULT_PLAY_STORE_URL,
             ...settingsRes.data,
           };
+        } else if (settingsRes.error && /permission|denied|42501/i.test(settingsRes.error.message || '')) {
+          nextCache.isAdminVerified = false;
         }
         if (!delRes.error && Array.isArray(delRes.data)) {
           nextCache.deletion_requests = delRes.data;
-        } else {
+        } else if (isMissingRelationError(delRes.error, 'deletion_requests')) {
           nextCache.deletion_requests = readFallbackDeletionRequests();
         }
         if (
@@ -1111,6 +1148,11 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       nextCache.deletion_requests = [];
       nextCache.inventory_categories = [];
       nextCache.inventory_items = [];
+      if (remoteCache.isAdminVerified) {
+        // Never retain ADMIN_HOSTEL_COLUMNS (pickup_phone*, notes, pending hostels) after admin sign-out
+        nextCache.hostels = [];
+        hostelsLastSyncedAt = 0;
+      }
     }
 
     const activeRiderPin = getStoredRiderSessionPin();
@@ -1118,7 +1160,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
       if (!riderRes.error && riderRes.data) {
         Object.assign(nextCache, applyRiderPayload(nextCache, riderRes.data));
-      } else {
+      } else if (riderRes.error && String(riderRes.error.code || '') === '28000') {
         setStoredRiderSessionPin('');
       }
     }
@@ -1137,8 +1179,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     emitDataChange();
   } catch (err) {
     backendState = {
-      mode: 'local_fallback',
+      mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
       schemaReady: false,
+      inventorySchemaReady: backendState.inventorySchemaReady,
       googleOAuthEnabled: backendState.googleOAuthEnabled,
       lastError: err?.message || 'Unable to reach Supabase',
       hydrating: false,
@@ -1147,6 +1190,10 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
   }
 }
 
+let queuedRefreshPromise = null;
+let queuedRefreshResolve = null;
+let queuedRefreshReject = null;
+
 export function refreshSupabaseData({ authSession = undefined, force = false } = {}) {
   if (inFlightRefreshPromise) {
     if (authSession !== undefined || force) {
@@ -1154,6 +1201,13 @@ export function refreshSupabaseData({ authSession = undefined, force = false } =
         authSession: authSession !== undefined ? authSession : pendingRefreshArgs?.authSession,
         force: Boolean(force || pendingRefreshArgs?.force),
       };
+      if (!queuedRefreshPromise) {
+        queuedRefreshPromise = new Promise((resolve, reject) => {
+          queuedRefreshResolve = resolve;
+          queuedRefreshReject = reject;
+        });
+      }
+      return queuedRefreshPromise;
     }
     return inFlightRefreshPromise;
   }
@@ -1162,8 +1216,13 @@ export function refreshSupabaseData({ authSession = undefined, force = false } =
     inFlightRefreshPromise = null;
     if (pendingRefreshArgs) {
       const nextArgs = pendingRefreshArgs;
+      const resolveNext = queuedRefreshResolve;
+      const rejectNext = queuedRefreshReject;
       pendingRefreshArgs = null;
-      void refreshSupabaseData(nextArgs);
+      queuedRefreshPromise = null;
+      queuedRefreshResolve = null;
+      queuedRefreshReject = null;
+      refreshSupabaseData(nextArgs).then(resolveNext, rejectNext);
     }
   });
 
@@ -1220,21 +1279,63 @@ export function getSettings() {
 }
 
 export async function updateSettings(partial) {
-  const cleaned = { ...partial };
+  const ALLOWED_SETTINGS_KEYS = [
+    'ramadan_start_date',
+    'current_ramadan_day',
+    'daily_cutoff_time',
+    'buffer_percentage',
+    'rider_pin',
+    'authorized_admin_emails',
+    'announcement',
+    'enable_android_browser_gate',
+    'play_store_url',
+  ];
+  const cleaned = {};
+  for (const key of ALLOWED_SETTINGS_KEYS) {
+    if (partial && Object.prototype.hasOwnProperty.call(partial, key) && partial[key] !== undefined) {
+      cleaned[key] = partial[key];
+    }
+  }
+
   if (cleaned.current_ramadan_day !== undefined) {
     cleaned.current_ramadan_day = Math.min(30, Math.max(1, Number(cleaned.current_ramadan_day) || 1));
   }
   if (cleaned.buffer_percentage !== undefined) {
     cleaned.buffer_percentage = Math.min(100, Math.max(0, Number(cleaned.buffer_percentage) || 0));
   }
+  if (cleaned.daily_cutoff_time !== undefined) {
+    const t = String(cleaned.daily_cutoff_time || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      throw new Error('Daily cutoff time must use 24-hour HH:MM format.');
+    }
+    cleaned.daily_cutoff_time = t;
+  }
+  if (cleaned.ramadan_start_date !== undefined) {
+    const d = String(cleaned.ramadan_start_date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      throw new Error('Ramadan start date must use YYYY-MM-DD format.');
+    }
+    cleaned.ramadan_start_date = d;
+  }
+  if (cleaned.rider_pin !== undefined) {
+    const pin = String(cleaned.rider_pin || '').trim();
+    if (!/^[0-9]{4,10}$/.test(pin)) {
+      throw new Error('Rider PIN must be 4 to 10 digits.');
+    }
+    cleaned.rider_pin = pin;
+  }
   if (Array.isArray(cleaned.authorized_admin_emails)) {
-    cleaned.authorized_admin_emails = Array.from(
+    const nextEmails = Array.from(
       new Set(
         cleaned.authorized_admin_emails
           .map((e) => String(e).trim().toLowerCase())
           .filter(Boolean)
       )
     );
+    if (nextEmails.length === 0) {
+      throw new Error('At least one authorized admin email must remain configured.');
+    }
+    cleaned.authorized_admin_emails = nextEmails;
   }
 
   if (cleaned.announcement !== undefined) {
@@ -1244,31 +1345,63 @@ export async function updateSettings(partial) {
     cleaned.enable_android_browser_gate = Boolean(cleaned.enable_android_browser_gate);
   }
   if (cleaned.play_store_url !== undefined) {
-    cleaned.play_store_url = String(cleaned.play_store_url || '').trim() || DEFAULT_PLAY_STORE_URL;
+    const rawUrl = String(cleaned.play_store_url || '').trim();
+    if (!rawUrl) {
+      cleaned.play_store_url = DEFAULT_PLAY_STORE_URL;
+    } else if (!isSafeHttpsUrl(rawUrl)) {
+      throw new Error('Play Store URL must start with https://');
+    } else {
+      cleaned.play_store_url = rawUrl;
+    }
   }
 
   if (isUsingLiveSupabase()) {
-    const optionalCols = ['announcement', 'enable_android_browser_gate', 'play_store_url'];
     let payload = { ...cleaned };
-    let { data, error } = await supabase
-      .from('app_settings')
-      .update(payload)
-      .eq('id', 1)
-      .select(ADMIN_SETTINGS_COLUMNS)
-      .single();
+    let pinRotatedViaRpc = false;
 
-    for (const col of optionalCols) {
-      if (error && isMissingColumnError(error, col) && col in payload) {
-        const { [col]: _omitted, ...rest } = payload;
-        payload = rest;
-        const retry = await supabase
-          .from('app_settings')
-          .update(payload)
-          .eq('id', 1)
-          .select(ADMIN_SETTINGS_COLUMNS)
-          .single();
-        data = retry.data;
-        error = retry.error;
+    if ('rider_pin' in payload) {
+      const pinRes = await supabase.rpc('admin_set_rider_pin', { p_pin: payload.rider_pin });
+      if (!pinRes.error) {
+        delete payload.rider_pin;
+        pinRotatedViaRpc = true;
+      } else if (!isMissingFunctionError(pinRes.error, 'admin_set_rider_pin')) {
+        throw pinRes.error;
+      }
+    }
+
+    let data = remoteCache.app_settings;
+    let error = null;
+
+    if (Object.keys(payload).length > 0) {
+      const optionalCols = ['announcement', 'enable_android_browser_gate', 'play_store_url'];
+      let selectCols = ADMIN_SETTINGS_COLUMNS.split(',');
+      let res = await supabase
+        .from('app_settings')
+        .update(payload)
+        .eq('id', 1)
+        .select(selectCols.join(','))
+        .single();
+      data = res.data;
+      error = res.error;
+
+      for (const col of optionalCols) {
+        if (error && isMissingColumnError(error, col) && col in payload) {
+          const { [col]: _omitted, ...rest } = payload;
+          payload = rest;
+          selectCols = selectCols.filter((c) => c !== col);
+          if (Object.keys(payload).length === 0) {
+            error = null;
+            break;
+          }
+          const retry = await supabase
+            .from('app_settings')
+            .update(payload)
+            .eq('id', 1)
+            .select(selectCols.join(','))
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
       }
     }
 
@@ -1278,7 +1411,9 @@ export async function updateSettings(partial) {
       app_settings: {
         enable_android_browser_gate: false,
         play_store_url: DEFAULT_PLAY_STORE_URL,
-        ...data,
+        ...remoteCache.app_settings,
+        ...(data || {}),
+        ...(pinRotatedViaRpc ? { rider_pin: '' } : {}),
       },
     };
     const affectsRider =
@@ -1702,9 +1837,20 @@ export async function saveRecipientProfile({
 
     if (error) throw error;
     const normalizedSaved = normalizeUserRecord(data);
+    let nextUsers = remoteCache.users;
+    if (normalizedSaved) {
+      if (remoteCache.isAdminVerified) {
+        const exists = remoteCache.users.some((u) => u.id === normalizedSaved.id);
+        nextUsers = exists
+          ? remoteCache.users.map((u) => (u.id === normalizedSaved.id ? normalizedSaved : u))
+          : [normalizedSaved, ...remoteCache.users];
+      } else {
+        nextUsers = [normalizedSaved];
+      }
+    }
     remoteCache = {
       ...remoteCache,
-      users: normalizedSaved ? [normalizedSaved] : remoteCache.users,
+      users: nextUsers,
     };
     emitDataChange();
     return normalizedSaved || data;
@@ -1861,10 +2007,23 @@ export async function registerRecipient({
       }
     }
     const normalizedRegistered = normalizeUserRecord(data);
+    let nextUsers = remoteCache.users;
+    if (normalizedRegistered) {
+      if (remoteCache.isAdminVerified) {
+        const exists = remoteCache.users.some((u) => u.id === normalizedRegistered.id);
+        nextUsers = exists
+          ? remoteCache.users.map((u) =>
+              u.id === normalizedRegistered.id ? normalizedRegistered : u
+            )
+          : [normalizedRegistered, ...remoteCache.users];
+      } else {
+        nextUsers = [normalizedRegistered];
+      }
+    }
     remoteCache = {
       ...remoteCache,
       hostels: nextHostels,
-      users: normalizedRegistered ? [normalizedRegistered] : remoteCache.users,
+      users: nextUsers,
     };
     emitDataChange();
     return normalizedRegistered || data;
@@ -2008,10 +2167,11 @@ export async function approveUser(userId) {
   if (isUsingLiveSupabase()) {
     const { data, error } = await supabase.rpc('admin_approve_user', { p_user_id: userId });
     if (error) throw error;
-    const approvedHostelId = data?.hostel_id || null;
+    const normalizedApproved = normalizeUserRecord(data) || data;
+    const approvedHostelId = normalizedApproved?.hostel_id || null;
     remoteCache = {
       ...remoteCache,
-      users: remoteCache.users.map((u) => (u.id === userId ? data : u)),
+      users: remoteCache.users.map((u) => (u.id === userId ? normalizedApproved : u)),
       hostels: approvedHostelId
         ? remoteCache.hostels.map((h) =>
             h.id === approvedHostelId && h.status === 'pending' ? { ...h, status: 'approved' } : h
@@ -2019,7 +2179,7 @@ export async function approveUser(userId) {
         : remoteCache.hostels,
     };
     emitDataChange();
-    return data;
+    return normalizedApproved;
   }
 
   const db = readLocalDb();
@@ -2044,19 +2204,49 @@ export async function bulkApproveUsers(userIds) {
   if (uniqueIds.length === 0) return 0;
 
   if (isUsingLiveSupabase()) {
+    let approvedIds = uniqueIds;
     const { data, error } = await supabase.rpc('admin_bulk_approve_users', {
       p_user_ids: uniqueIds,
     });
     if (error) {
       if (isMissingFunctionError(error, 'admin_bulk_approve_users')) {
-        await Promise.all(
-          uniqueIds.map((uid) => supabase.rpc('admin_approve_user', { p_user_id: uid }))
+        const results = await Promise.all(
+          uniqueIds.map(async (uid) => {
+            const res = await supabase.rpc('admin_approve_user', { p_user_id: uid });
+            return { uid, error: res.error };
+          })
         );
+        const failed = results.filter((r) => r.error);
+        approvedIds = results.filter((r) => !r.error).map((r) => r.uid);
+        if (approvedIds.length === 0 && failed.length > 0) {
+          throw failed[0].error;
+        }
+        if (failed.length > 0) {
+          const idSetPartial = new Set(approvedIds);
+          const hostelIdsPartial = new Set();
+          remoteCache = {
+            ...remoteCache,
+            users: remoteCache.users.map((u) => {
+              if (!idSetPartial.has(u.id)) return u;
+              if (u.hostel_id) hostelIdsPartial.add(u.hostel_id);
+              return { ...u, status: 'approved' };
+            }),
+            hostels: remoteCache.hostels.map((h) =>
+              hostelIdsPartial.has(h.id) && h.status === 'pending'
+                ? { ...h, status: 'approved' }
+                : h
+            ),
+          };
+          emitDataChange();
+          throw new Error(
+            `Approved ${approvedIds.length} of ${uniqueIds.length} users. ${failed.length} failed.`
+          );
+        }
       } else {
         throw error;
       }
     }
-    const idSet = new Set(uniqueIds);
+    const idSet = new Set(approvedIds);
     const hostelIdsToApprove = new Set();
     const nextUsers = remoteCache.users.map((u) => {
       if (!idSet.has(u.id)) return u;
@@ -2068,7 +2258,7 @@ export async function bulkApproveUsers(userIds) {
     );
     remoteCache = { ...remoteCache, users: nextUsers, hostels: nextHostels };
     emitDataChange();
-    return typeof data === 'number' ? data : uniqueIds.length;
+    return typeof data === 'number' ? data : approvedIds.length;
   }
 
   const db = readLocalDb();
@@ -2122,10 +2312,11 @@ export async function deleteUserAndData(userId) {
       if (ovrErr) throw ovrErr;
 
       // Clear PII submitter link on hostels without deleting shared approved hostels
-      await supabase
+      const { error: hostelUnlinkErr } = await supabase
         .from('hostels')
         .update({ submitted_by_user_id: null })
         .eq('submitted_by_user_id', userId);
+      if (hostelUnlinkErr) throw hostelUnlinkErr;
 
       const { error: userErr } = await supabase.from('users').delete().eq('id', userId);
       if (userErr) throw userErr;
@@ -2234,55 +2425,19 @@ export async function submitDeletionRequest({ email, phone = '' }) {
       p_phone: cleanPhone,
     });
 
-    if (!error && data) {
-      return data;
-    }
-
-    if (
-      error &&
-      !isMissingFunctionError(error, 'submit_deletion_request') &&
-      !isMissingRelationError(error, 'deletion_requests')
-    ) {
+    if (error) {
+      if (
+        isMissingFunctionError(error, 'submit_deletion_request') ||
+        isMissingRelationError(error, 'deletion_requests')
+      ) {
+        throw new Error(
+          'The online account deletion service is temporarily unavailable. Please contact the Markaz coordinator directly.'
+        );
+      }
       throw error;
     }
 
-    // Fallback store if migration 0004 hasn't been executed on remote Supabase yet
-    const existingList = readFallbackDeletionRequests();
-    const existingIdx = existingList.findIndex(
-      (r) => r.email?.toLowerCase() === cleanEmail && r.status === 'pending'
-    );
-    const nowIso = new Date().toISOString();
-    let record;
-    let nextList;
-
-    if (existingIdx >= 0) {
-      record = {
-        ...existingList[existingIdx],
-        phone: cleanPhone || existingList[existingIdx].phone || '',
-        requested_at: nowIso,
-        updated_existing: true,
-      };
-      nextList = existingList.map((r, i) => (i === existingIdx ? record : r));
-    } else {
-      record = {
-        id: generateId('del'),
-        email: cleanEmail,
-        phone: cleanPhone,
-        status: 'pending',
-        requested_at: nowIso,
-        processed_at: null,
-        processed_by: null,
-        purged_user_found: null,
-      };
-      nextList = [record, ...existingList];
-    }
-
-    writeFallbackDeletionRequests(nextList);
-    if (remoteCache.isAdminVerified) {
-      remoteCache = { ...remoteCache, deletion_requests: nextList };
-      emitDataChange();
-    }
-    return record;
+    return data || { queued: true, status: 'pending' };
   }
 
   const db = readLocalDb();
@@ -2361,40 +2516,7 @@ export async function approveAndPurgeDeletionRequest(requestId, adminEmail = '')
       return data;
     }
 
-    if (
-      !isMissingFunctionError(error, 'admin_complete_deletion_request') &&
-      !isMissingRelationError(error, 'deletion_requests')
-    ) {
-      throw error;
-    }
-
-    // Resilient path if 0004 hasn't been executed on Supabase yet
-    const matchedUser = remoteCache.users.find(
-      (u) => String(u.email || '').trim().toLowerCase() === targetEmail
-    );
-    if (matchedUser) {
-      await deleteUserAndData(matchedUser.id);
-    }
-    const nowIso = new Date().toISOString();
-    const fallbackList = readFallbackDeletionRequests().map((r) =>
-      r.id === requestId
-        ? {
-            ...r,
-            status: 'completed',
-            processed_at: nowIso,
-            processed_by: adminEmail || remoteCache.currentAuthEmail || 'admin',
-            purged_user_found: Boolean(matchedUser),
-          }
-        : r
-    );
-    writeFallbackDeletionRequests(fallbackList);
-    remoteCache = { ...remoteCache, deletion_requests: fallbackList };
-    emitDataChange();
-    return {
-      request: fallbackList.find((r) => r.id === requestId),
-      purgedUser: matchedUser || null,
-      purged_user_found: Boolean(matchedUser),
-    };
+    throw error;
   }
 
   const db = readLocalDb();
@@ -2511,13 +2633,23 @@ export async function setUserDayAvailability(
   requestedCount = undefined
 ) {
   const dayNum = Number(ramadanDay);
+  if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 30) {
+    throw new Error('Invalid Ramadan day.');
+  }
   const nextVal = Boolean(isAvailable);
   const hasCountArg = requestedCount !== undefined;
-  const normalizedCount = !hasCountArg
-    ? undefined
-    : nextVal && requestedCount !== null
-      ? Math.max(0, Math.min(200, Math.round(Number(requestedCount))))
-      : null;
+  let normalizedCount;
+  if (!hasCountArg) {
+    normalizedCount = undefined;
+  } else if (nextVal && requestedCount !== null) {
+    const parsedCount = Number(requestedCount);
+    if (!Number.isFinite(parsedCount)) {
+      throw new Error('Invalid requested meal count.');
+    }
+    normalizedCount = Math.max(0, Math.min(200, Math.round(parsedCount)));
+  } else {
+    normalizedCount = null;
+  }
 
   if (isUsingLiveSupabase()) {
     // Optimistic update for snappy 30-day calendar tapping
@@ -2572,17 +2704,27 @@ export async function setUserDayAvailability(
       .single();
 
     if (error && isMissingColumnError(error, 'requested_count')) {
+      const colsWithoutCount = OVERRIDE_COLUMNS.split(',')
+        .filter((c) => c !== 'requested_count')
+        .join(',');
       const retry = await supabase
         .from('availability_overrides')
         .upsert(basePayload, { onConflict: 'user_id,ramadan_day' })
-        .select(OVERRIDE_COLUMNS)
+        .select(colsWithoutCount)
         .single();
       data = retry.data;
       error = retry.error;
     }
 
     if (error) {
-      remoteCache = { ...remoteCache, availability_overrides: prevOverrides };
+      // Roll back only this (userId, dayNum) entry so concurrent edits aren't clobbered
+      const withoutTarget = remoteCache.availability_overrides.filter(
+        (o) => !(o.user_id === userId && Number(o.ramadan_day) === dayNum)
+      );
+      remoteCache = {
+        ...remoteCache,
+        availability_overrides: prevRow ? [...withoutTarget, prevRow] : withoutTarget,
+      };
       emitDataChange();
       throw error;
     }
@@ -2709,16 +2851,26 @@ export async function setUserDaysAvailability(userId, ramadanDays, isAvailable) 
       .select(OVERRIDE_COLUMNS);
 
     if (error && isMissingColumnError(error, 'requested_count')) {
+      const colsWithoutCount = OVERRIDE_COLUMNS.split(',')
+        .filter((c) => c !== 'requested_count')
+        .join(',');
       const retry = await supabase
         .from('availability_overrides')
         .upsert(payloadBase, { onConflict: 'user_id,ramadan_day' })
-        .select(OVERRIDE_COLUMNS);
+        .select(colsWithoutCount);
       data = retry.data;
       error = retry.error;
     }
 
     if (error) {
-      remoteCache = { ...remoteCache, availability_overrides: prevOverrides };
+      // Roll back only the days changed by this call
+      const prevForChanged = prevOverrides.filter(
+        (o) => o.user_id === userId && changedDaySet.has(Number(o.ramadan_day))
+      );
+      const others = remoteCache.availability_overrides.filter(
+        (o) => !(o.user_id === userId && changedDaySet.has(Number(o.ramadan_day)))
+      );
+      remoteCache = { ...remoteCache, availability_overrides: [...others, ...prevForChanged] };
       emitDataChange();
       throw error;
     }
@@ -2944,11 +3096,26 @@ export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
   };
 
   if (isUsingLiveSupabase()) {
-    const { data, error } = await supabase
-      .from('daily_dispatches')
-      .upsert(nextPayload, { onConflict: 'ramadan_day,hostel_id' })
-      .select(DISPATCH_COLUMNS)
-      .single();
+    let data;
+    let error;
+    const rpcRes = await supabase.rpc('admin_set_hostel_dispatch_status', {
+      p_ramadan_day: dayNum,
+      p_hostel_id: hostelId,
+      p_status: status,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      data = rpcRes.data;
+    } else if (!rpcRes.error || isMissingFunctionError(rpcRes.error, 'admin_set_hostel_dispatch_status')) {
+      const fallbackRes = await supabase
+        .from('daily_dispatches')
+        .upsert(nextPayload, { onConflict: 'ramadan_day,hostel_id' })
+        .select(DISPATCH_COLUMNS)
+        .single();
+      data = fallbackRes.data;
+      error = fallbackRes.error;
+    } else {
+      error = rpcRes.error;
+    }
     if (error) throw error;
     const idx = remoteCache.daily_dispatches.findIndex(
       (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
@@ -3460,9 +3627,31 @@ export async function setInventoryItemStock(id, inStock) {
 }
 
 export async function adjustInventoryItemQuantity(id, delta) {
+  const numDelta = Number(delta);
+  if (!Number.isFinite(numDelta)) {
+    throw new Error('Invalid quantity adjustment.');
+  }
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const rpcRes = await supabase.rpc('admin_adjust_inventory_quantity', {
+      p_item_id: id,
+      p_delta: numDelta,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      const updated = normalizeInventoryItemRow(rpcRes.data);
+      remoteCache = {
+        ...remoteCache,
+        inventory_items: remoteCache.inventory_items.map((i) => (i.id === id ? updated : i)),
+      };
+      emitDataChange();
+      return updated;
+    }
+    if (rpcRes.error && !isMissingFunctionError(rpcRes.error, 'admin_adjust_inventory_quantity')) {
+      throw rpcRes.error;
+    }
+  }
   const existing = getInventoryItems().find((i) => i.id === id);
   if (!existing) return null;
-  const nextQty = normalizeInventoryQuantity(Math.max(0, (Number(existing.quantity) || 0) + delta));
+  const nextQty = normalizeInventoryQuantity(Math.max(0, (Number(existing.quantity) || 0) + numDelta));
   return updateInventoryItem(id, { quantity: nextQty });
 }
 

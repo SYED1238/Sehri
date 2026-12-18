@@ -127,8 +127,17 @@ export function PlatformGate({ settings, children }) {
     location?.pathname || (typeof window !== 'undefined' ? window.location.pathname : '/');
   const isComplianceRoute = isPublicComplianceRoute(currentPathname);
   const gateEnabled = Boolean(settings?.enable_android_browser_gate);
-  const playStoreUrl =
-    String(settings?.play_store_url || '').trim() || DEFAULT_PLAY_STORE_URL;
+  const rawPlayStoreUrl = String(settings?.play_store_url || '').trim();
+  const playStoreUrl = (() => {
+    if (!rawPlayStoreUrl) return DEFAULT_PLAY_STORE_URL;
+    try {
+      const parsed = new URL(rawPlayStoreUrl);
+      if (parsed.protocol === 'https:') return rawPlayStoreUrl;
+    } catch {
+      // fall back to default
+    }
+    return DEFAULT_PLAY_STORE_URL;
+  })();
 
   // Block mobile Android browser when Admin explicitly enabled the Play Store gate
   // (public Play Store compliance routes /delete-account and /privacy-policy ALWAYS bypass)

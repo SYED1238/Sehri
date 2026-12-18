@@ -50,6 +50,7 @@ export function AdminHostelsTab({
   const [pickerFullscreenTrigger, setPickerFullscreenTrigger] = useState(0);
   const [tappedSpot, setTappedSpot] = useState(null);
   const mapSectionRef = useRef(null);
+  const reverseGeoSeqRef = useRef(0);
 
   const handleFocusHostelPin = (hostelId) => {
     setSelectedHostelId(hostelId);
@@ -74,14 +75,15 @@ export function AdminHostelsTab({
   );
 
   const openAddModal = (presetParentHostel = null, presetCoords = null) => {
+    const seq = ++reverseGeoSeqRef.current;
     setEditingId(null);
     setTappedSpot(null);
     if (presetParentHostel) {
       setForm({
         ...EMPTY_FORM,
         parent_hostel_id: presetParentHostel.id,
-        lat: Number((presetParentHostel.lat + 0.0004).toFixed(6)),
-        lng: Number((presetParentHostel.lng + 0.0004).toFixed(6)),
+        lat: Number((Number(presetParentHostel.lat) + 0.0004).toFixed(6)),
+        lng: Number((Number(presetParentHostel.lng) + 0.0004).toFixed(6)),
       });
     } else if (presetCoords) {
       setForm({
@@ -89,15 +91,17 @@ export function AdminHostelsTab({
         lat: Number(presetCoords.lat),
         lng: Number(presetCoords.lng),
       });
-      void reverseGeocode(presetCoords.lat, presetCoords.lng).then((details) => {
-        if (!details) return;
-        setForm((f) => ({
-          ...f,
-          address: !f.address.trim() && details.formattedAddress ? details.formattedAddress : f.address,
-          landmark: !f.landmark.trim() && details.landmark ? details.landmark : f.landmark,
-          name: !f.name.trim() && details.name ? details.name : f.name,
-        }));
-      });
+      void reverseGeocode(presetCoords.lat, presetCoords.lng)
+        .then((details) => {
+          if (seq !== reverseGeoSeqRef.current || !details) return;
+          setForm((f) => ({
+            ...f,
+            address: !f.address.trim() && details.formattedAddress ? details.formattedAddress : f.address,
+            landmark: !f.landmark.trim() && details.landmark ? details.landmark : f.landmark,
+            name: !f.name.trim() && details.name ? details.name : f.name,
+          }));
+        })
+        .catch(() => {});
     } else {
       setForm(EMPTY_FORM);
     }
@@ -106,6 +110,7 @@ export function AdminHostelsTab({
   };
 
   const openEditModal = (hostel) => {
+    reverseGeoSeqRef.current += 1;
     const meta = parseHostelMeta(hostel);
     setEditingId(hostel.id);
     setPickerFullscreenTrigger(0);
@@ -132,16 +137,30 @@ export function AdminHostelsTab({
       parent_hostel_id: nextParentId,
       ...(parent && !editingId
         ? {
-            lat: Number((parent.lat + 0.0004).toFixed(6)),
-            lng: Number((parent.lng + 0.0004).toFixed(6)),
+            lat: Number((Number(parent.lat) + 0.0004).toFixed(6)),
+            lng: Number((Number(parent.lng) + 0.0004).toFixed(6)),
           }
         : {}),
     }));
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
-    if (!form.name.trim() || !form.address.trim()) return;
+    const numLat = Number(form.lat);
+    const numLng = Number(form.lng);
+    if (!form.name.trim() || !form.address.trim() || !form.landmark.trim()) return;
+    if (
+      form.lat === '' ||
+      form.lng === '' ||
+      !Number.isFinite(numLat) ||
+      !Number.isFinite(numLng) ||
+      numLat < -90 ||
+      numLat > 90 ||
+      numLng < -180 ||
+      numLng > 180
+    ) {
+      return;
+    }
     const payload = {
       name: form.name.trim(),
       address: form.address.trim(),
@@ -150,15 +169,16 @@ export function AdminHostelsTab({
       pickup_phone_2: form.pickup_phone_2.trim(),
       parent_hostel_id: form.parent_hostel_id || null,
       notes: encodeHostelNotes(form.category, form.customType, form.notes),
-      lat: Number(form.lat),
-      lng: Number(form.lng),
+      lat: numLat,
+      lng: numLng,
     };
-    if (editingId) {
-      onUpdateHostel(editingId, payload);
-    } else {
-      onCreateHostel({ ...payload, status: 'approved' });
+    const res = editingId
+      ? await onUpdateHostel(editingId, payload)
+      : await onCreateHostel({ ...payload, status: 'approved' });
+    if (res !== false) {
+      reverseGeoSeqRef.current += 1;
+      setModalOpen(false);
     }
-    setModalOpen(false);
   };
 
   const activeCategoryOpt =

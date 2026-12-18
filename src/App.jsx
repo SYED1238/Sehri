@@ -46,6 +46,12 @@ class RootErrorBoundary extends Component {
         new URLSearchParams(window.location.search).get('app') === 'android' ||
         window.sessionStorage.getItem('markaz_twa_app_android_v1') === '1';
       window.localStorage.removeItem('markaz_sehri_auth_v1');
+      Object.keys(window.localStorage).forEach((k) => {
+        if (/^sb-.*-auth-token$/.test(k)) {
+          window.localStorage.removeItem(k);
+        }
+      });
+      window.sessionStorage.removeItem('markaz_sehri_rider_pin_session_v1');
       window.location.replace(isTwa ? '/?app=android' : '/');
     } catch {
       window.location.reload();
@@ -102,12 +108,12 @@ function RouteLoadingFallback() {
 }
 
 function AppShell() {
-  const { settings, auth, backend } = useMarkazState();
+  const { settings, auth } = useMarkazState();
 
   return (
     <PlatformGate settings={settings}>
       <div className="min-h-screen">
-        <PortalNavbar settings={settings} auth={auth} backend={backend} />
+        <PortalNavbar settings={settings} auth={auth} />
         <main className="px-3 pt-4 sm:px-6 sm:pt-6">
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>

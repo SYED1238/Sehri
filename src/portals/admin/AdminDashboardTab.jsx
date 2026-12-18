@@ -20,8 +20,11 @@ import { StatusBadge } from '../../components/GlassUI';
 import { formatTimestampTime, getGregorianDateForRamadanDay } from '../../utils/dateUtils';
 
 function escapeCsvCell(value) {
-  const str = String(value ?? '');
-  if (/[",\n]/.test(str)) {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -114,7 +117,7 @@ export function AdminDashboardTab({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     onNotify?.(`Downloaded markaz-sehri-day-${selectedDay}.csv`, 'success');
   };
 

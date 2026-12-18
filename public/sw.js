@@ -1,4 +1,4 @@
-const CACHE_NAME = 'markaz-sehri-v5';
+const CACHE_NAME = 'markaz-sehri-v6';
 const APP_SHELL = [
   '/',
   '/manifest.json',
@@ -13,22 +13,41 @@ const APP_SHELL = [
 ];
 
 const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|css|json|png|jpg|jpeg|webp|ico|svg|woff2?)$/i;
+const SENSITIVE_PATH_RE = /^\/(?:api|rest|auth|functions|storage)\//i;
 
 function isOAuthCallbackUrl(url) {
+  const oauthParams = [
+    'code',
+    'state',
+    'sb_flow_id',
+    'error',
+    'error_code',
+    'error_description',
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'token_hash',
+    'token',
+    'type',
+  ];
   return (
     url.pathname.startsWith('/auth/') ||
-    url.searchParams.has('code') ||
-    url.searchParams.has('error') ||
-    url.searchParams.has('error_code') ||
-    url.searchParams.has('error_description') ||
-    url.searchParams.has('access_token') ||
-    url.searchParams.has('refresh_token')
+    oauthParams.some((p) => url.searchParams.has(p))
   );
+}
+
+function isCacheableResponse(response) {
+  if (!response || response.status !== 200 || response.type !== 'basic') return false;
+  const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
+  if (cacheControl.includes('no-store') || cacheControl.includes('private')) return false;
+  return true;
 }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(APP_SHELL.map((asset) => cache.add(asset)))
+    )
   );
   self.skipWaiting();
 });
@@ -51,8 +70,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept assetlinks.json, sw.js itself, or OAuth callback URLs
+  // Never intercept authenticated requests, API paths, assetlinks.json, sw.js, or OAuth callbacks
   if (
+    request.headers.has('authorization') ||
+    SENSITIVE_PATH_RE.test(url.pathname) ||
     url.pathname.startsWith('/.well-known/') ||
     url.pathname === '/sw.js' ||
     isOAuthCallbackUrl(url)
@@ -66,7 +87,7 @@ self.addEventListener('fetch', (event) => {
       fetch(request)
         .then((response) => {
           const contentType = (response.headers.get('content-type') || '').toLowerCase();
-          if (response.ok && contentType.includes('text/html')) {
+          if (isCacheableResponse(response) && contentType.includes('text/html')) {
             const clone = response.clone();
             event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put('/', clone)));
           }
@@ -79,35 +100,64 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets: never cache Cloudflare Pages SPA HTML fallback (text/html) under a JS/CSS asset URL
-  const expectsStaticAsset =
-    url.pathname.startsWith('/assets/') || STATIC_ASSET_EXT_RE.test(url.pathname);
+  const isHashedAsset = url.pathname.startsWith('/assets/');
+  const expectsStaticAsset = isHashedAsset || STATIC_ASSET_EXT_RE.test(url.pathname);
+  if (!expectsStaticAsset) {
+    return;
+  }
 
+  // Network-first for mutable manifest/icons so updates apply promptly
+  if (!isHashedAsset) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          if (isCacheableResponse(response) && !contentType.includes('text/html')) {
+            const clone = response.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // Cache-first strictly for immutable hashed /assets/* bundles
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) {
         const cachedType = (cached.headers.get('content-type') || '').toLowerCase();
-        if (!(expectsStaticAsset && cachedType.includes('text/html'))) {
+        if (!cachedType.includes('text/html')) {
           return cached;
         }
       }
 
-      return fetch(request).then((response) => {
-        const contentType = (response.headers.get('content-type') || '').toLowerCase();
-        if (expectsStaticAsset && response.ok && contentType.includes('text/html')) {
-          return new Response('Stale asset not found', {
-            status: 404,
-            statusText: 'Not Found',
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-          });
-        }
+      return fetch(request)
+        .then((response) => {
+          const contentType = (response.headers.get('content-type') || '').toLowerCase();
+          if (response.ok && contentType.includes('text/html')) {
+            return new Response('Stale asset not found', {
+              status: 404,
+              statusText: 'Not Found',
+              headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            });
+          }
 
-        if (response.ok && response.type === 'basic') {
-          const clone = response.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)));
-        }
-        return response;
-      });
+          if (isCacheableResponse(response)) {
+            const clone = response.clone();
+            event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)));
+          }
+          return response;
+        })
+        .catch(() =>
+          cached ||
+          new Response('Asset unavailable offline', {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          })
+        );
     })
   );
 });

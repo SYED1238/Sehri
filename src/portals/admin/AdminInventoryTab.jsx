@@ -335,15 +335,18 @@ export function AdminInventoryTab({
     if (!deleteTarget) return;
     setDeleteBusy(true);
     try {
+      let ok;
       if (deleteTarget.type === 'category') {
-        await onDeleteCategory(deleteTarget.data.id);
-        if (selectedCategoryId === deleteTarget.data.id) {
+        ok = await onDeleteCategory(deleteTarget.data.id);
+        if (ok !== false && selectedCategoryId === deleteTarget.data.id) {
           setSelectedCategoryId('all');
         }
       } else {
-        await onDeleteItem(deleteTarget.data.id);
+        ok = await onDeleteItem(deleteTarget.data.id);
       }
-      setDeleteTarget(null);
+      if (ok !== false) {
+        setDeleteTarget(null);
+      }
     } finally {
       setDeleteBusy(false);
     }

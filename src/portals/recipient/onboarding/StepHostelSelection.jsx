@@ -57,6 +57,7 @@ export function StepHostelSelection({
 }) {
   const [approvedView, setApprovedView] = useState('list'); // 'list' | 'map'
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const reverseGeoSeqRef = React.useRef(0);
 
   const {
     hostelMode,
@@ -151,6 +152,7 @@ export function StepHostelSelection({
   );
 
   const switchMode = (nextMode) => {
+    reverseGeoSeqRef.current += 1;
     onClearError();
     const patch = {
       hostelMode: nextMode,
@@ -668,6 +670,7 @@ export function StepHostelSelection({
                           type="button"
                           onClick={() => {
                             const spot = tappedMapSpot;
+                            const seq = ++reverseGeoSeqRef.current;
                             onClearError();
                             onUpdateHostelState({
                               hostelMode: 'new',
@@ -676,20 +679,22 @@ export function StepHostelSelection({
                               pickerFullscreenTrigger:
                                 pickerFullscreenTrigger > 0 ? pickerFullscreenTrigger + 1 : 1,
                             });
-                            void reverseGeocode(spot.lat, spot.lng).then((details) => {
-                              if (!details) return;
-                              onUpdateHostelState((prev) => ({
-                                ...(details.formattedAddress && !prev.newHostelAddress.trim()
-                                  ? { newHostelAddress: details.formattedAddress }
-                                  : {}),
-                                ...(details.landmark && !prev.newHostelLandmark.trim()
-                                  ? { newHostelLandmark: details.landmark }
-                                  : {}),
-                                ...(details.name && !prev.newHostelName.trim()
-                                  ? { newHostelName: details.name }
-                                  : {}),
-                              }));
-                            });
+                            void reverseGeocode(spot.lat, spot.lng)
+                              .then((details) => {
+                                if (seq !== reverseGeoSeqRef.current || !details) return;
+                                onUpdateHostelState((prev) => ({
+                                  ...(details.formattedAddress && !prev.newHostelAddress.trim()
+                                    ? { newHostelAddress: details.formattedAddress }
+                                    : {}),
+                                  ...(details.landmark && !prev.newHostelLandmark.trim()
+                                    ? { newHostelLandmark: details.landmark }
+                                    : {}),
+                                  ...(details.name && !prev.newHostelName.trim()
+                                    ? { newHostelName: details.name }
+                                    : {}),
+                                }));
+                              })
+                              .catch(() => {});
                           }}
                           className="fb-btn-coral min-h-[32px] px-3 py-1 text-[11px]"
                         >
@@ -1075,6 +1080,7 @@ export function StepHostelSelection({
             {onEditProfile ? (
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => {
                   setProfileModalOpen(false);
                   onEditProfile();

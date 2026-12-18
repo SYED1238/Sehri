@@ -301,7 +301,15 @@ export function AdminPeopleTab({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDeleteUser(u)}
+                    onClick={() => {
+                      if (
+                        typeof window !== 'undefined' &&
+                        !window.confirm(`Permanently remove ${u.full_name} and all their availability records?`)
+                      ) {
+                        return;
+                      }
+                      onDeleteUser(u);
+                    }}
                     className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
                     aria-label={`Remove ${u.full_name}`}
                   >
