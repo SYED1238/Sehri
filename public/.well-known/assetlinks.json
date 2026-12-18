@@ -5,6 +5,9 @@
       "namespace": "android_app",
       "package_name": "com.markaz.sehri",
       "sha256_cert_fingerprints": [
+        "E3:CB:A5:6B:9E:B5:69:36:5E:38:B6:EF:8F:AD:2D:24:3B:91:4A:F3:5D:AA:1A:EB:13:76:D8:87:E8:2D:77:C6",
+        "97:AA:40:6B:91:FD:F4:7B:F6:36:D8:F7:12:56:58:17:CD:D8:EA:32:14:53:E9:69:08:4F:C8:FA:3C:DD:8C:9C",
+        "AA:F8:F8:C2:C8:38:89:78:9B:9A:37:C8:AB:EB:26:F0:84:06:55:A5:DA:D2:F9:C8:67:02:08:A1:6B:83:8C:0D",
         "0D:F7:52:C5:88:A0:B9:0C:1C:BD:D0:61:84:55:C2:C2:09:0F:2C:88:AE:DA:28:55:F7:26:A3:89:98:1F:76:E2"
       ]
     }
