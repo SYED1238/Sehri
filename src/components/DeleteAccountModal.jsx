@@ -54,7 +54,9 @@ export function DeleteAccountModal({ open, onClose, userRecord, onConfirmDelete 
             <ul className="list-disc space-y-1 pl-4 font-medium">
               <li>
                 Your profile details (full name, Google email, phone number
-                {userRecord?.college ? ', academic/room details' : ''})
+                {userRecord?.college || userRecord?.qualification || userRecord?.profession
+                  ? ', profile/academic details'
+                  : ''})
               </li>
               <li>Your hostel assignment and approval status</li>
               <li>All 30-day Ramadan calendar availability records</li>

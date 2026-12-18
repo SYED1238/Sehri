@@ -611,6 +611,12 @@ export function createInitialSeedData() {
     semester: '',
     student_id: '',
     room_number: '',
+    qualification: '',
+    program: '',
+    branch: '',
+    stream: '',
+    academic_level: '',
+    profession: '',
     ...(profileExtras[u.id] || {}),
     ...u,
   }));

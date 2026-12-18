@@ -38,6 +38,7 @@ import {
   getUserCalendarDetails,
   manualRefreshData,
   registerRecipient,
+  saveRecipientProfile,
   setUserDayAvailability,
   setUserDaysAvailability,
 } from '../services/dataService';
@@ -53,7 +54,11 @@ import {
   formatTimestampTime,
   getGregorianDateForRamadanDay,
 } from '../utils/dateUtils';
-import { formatGenderLabel, formatStudentAcademicLine } from '../utils/studentUtils';
+import {
+  formatGenderLabel,
+  formatStudentAcademicLine,
+  isNonStudentRecord,
+} from '../utils/studentUtils';
 import {
   AnnouncementBanner,
   MobileBottomNav,
@@ -62,10 +67,11 @@ import {
 import { HiddenPortalsModal } from '../components/HiddenPortalsModal';
 import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { HostelsOverviewMap } from '../components/MapComponents';
+import { AnimatedGoogleButton } from '../components/AnimatedGoogleButton';
 import { GoogleSignInModal } from './recipient/GoogleSignInModal';
+import { HostelSelectionForm } from './recipient/HostelSelectionForm';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
-import { SehriGoogleButton } from './recipient/SehriGoogleButton';
 
 export function RecipientPortal() {
   const { auth, backend, settings } = useMarkazState();
@@ -75,7 +81,9 @@ export function RecipientPortal() {
   const [hiddenPortalsOpen, setHiddenPortalsOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [oauthStarting, setOauthStarting] = useState(false);
-  const [resubmitting, setResubmitting] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [resubmitStage, setResubmitStage] = useState(null); // null | 'profile' | 'hostel'
+  const [resubmitDraftProfile, setResubmitDraftProfile] = useState(null);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [activeTab, setActiveTab] = useState('calendar');
 
@@ -124,18 +132,63 @@ export function RecipientPortal() {
       return;
     }
     setGoogleModalOpen(false);
-    setResubmitting(false);
+    setEditingProfile(false);
+    setResubmitStage(null);
+    setResubmitDraftProfile(null);
     if (res.userRecord) {
       showToast(`Signed in as ${res.userRecord.full_name}`, { type: 'success' });
     } else {
-      showToast('Google account connected. Complete registration below.', { type: 'amber' });
+      showToast('Google account connected. Create your profile below.', { type: 'amber' });
+    }
+  };
+
+  const handleCreateProfile = async (profilePayload) => {
+    try {
+      await saveRecipientProfile(profilePayload);
+      setEditingProfile(false);
+      showToast('Profile created! Now select your hostel or delivery location.', {
+        type: 'success',
+      });
+    } catch (err) {
+      showToast(err?.message || 'Could not save your profile.', { type: 'error' });
+      throw err;
+    }
+  };
+
+  const handleUpdateSavedProfile = async (profilePayload) => {
+    try {
+      await saveRecipientProfile(profilePayload);
+      setEditingProfile(false);
+      showToast('Profile updated! Choose your hostel below to submit.', { type: 'success' });
+    } catch (err) {
+      showToast(err?.message || 'Could not update your profile.', { type: 'error' });
+      throw err;
+    }
+  };
+
+  const handleResubmitProfileStep = async (profilePayload) => {
+    if (userRecord?.status === 'approved') {
+      setResubmitDraftProfile({ ...userRecord, ...profilePayload });
+      setResubmitStage('hostel');
+      return;
+    }
+    try {
+      await saveRecipientProfile(profilePayload);
+      setResubmitDraftProfile(null);
+      setResubmitStage('hostel');
+      showToast('Profile updated! Confirm or select your hostel below.', { type: 'success' });
+    } catch (err) {
+      showToast(err?.message || 'Could not update your profile.', { type: 'error' });
+      throw err;
     }
   };
 
   const handleOnboardingSubmit = async (payload) => {
     try {
       await registerRecipient(payload);
-      setResubmitting(false);
+      setEditingProfile(false);
+      setResubmitStage(null);
+      setResubmitDraftProfile(null);
       showToast(
         payload.newHostel
           ? 'Registration & new hostel pin submitted for Markaz approval!'
@@ -144,6 +197,7 @@ export function RecipientPortal() {
       );
     } catch (err) {
       showToast(err?.message || 'Could not submit registration.', { type: 'error' });
+      throw err;
     }
   };
 
@@ -191,7 +245,9 @@ export function RecipientPortal() {
 
   const handleSignOut = async () => {
     await signOutRecipient();
-    setResubmitting(false);
+    setEditingProfile(false);
+    setResubmitStage(null);
+    setResubmitDraftProfile(null);
     setActiveTab('calendar');
     showToast('Signed out of Recipient Portal', { type: 'amber' });
   };
@@ -222,7 +278,9 @@ export function RecipientPortal() {
     if (!userRecord) return;
     await deleteMyAccount(userRecord.id);
     setDeleteModalOpen(false);
-    setResubmitting(false);
+    setEditingProfile(false);
+    setResubmitStage(null);
+    setResubmitDraftProfile(null);
     setActiveTab('calendar');
     showToast('Your account and all personal data have been permanently deleted.', {
       type: 'success',
@@ -290,8 +348,11 @@ export function RecipientPortal() {
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
-              <SehriGoogleButton
-                oauthStarting={oauthStarting}
+              <AnimatedGoogleButton
+                loading={oauthStarting}
+                primaryLabel="Continue with Google"
+                secondaryPrefix="Start registration for"
+                secondaryHighlight="your Sehri"
                 onClick={handlePrimaryGoogleClick}
               />
 
@@ -444,8 +505,8 @@ export function RecipientPortal() {
     );
   }
 
-  // 2. ONBOARDING FORM
-  if (!userRecord || resubmitting) {
+  // 2A. STAGE 1 — CREATE PROFILE (before hostel selection)
+  if (!userRecord) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-16">
         <div className="flex items-center justify-between px-1">
@@ -460,11 +521,87 @@ export function RecipientPortal() {
 
         <OnboardingForm
           googleSession={recipientSession}
-          approvedHostels={approvedHostels}
-          initialUser={resubmitting ? userRecord : null}
-          onSubmit={handleOnboardingSubmit}
-          onCancelResubmit={resubmitting ? () => setResubmitting(false) : undefined}
+          onSubmitProfile={handleCreateProfile}
         />
+      </div>
+    );
+  }
+
+  // 2B. STAGE 2 — SELECT HOSTEL & SUBMIT REQUEST (after profile creation)
+  if (userRecord.status === 'pending' && !userRecord.hostel_id) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-4 pb-16">
+        <div className="flex items-center justify-between px-1">
+          <p className="text-xs font-bold text-[#5C544D]">
+            Account: <span className="text-[#191817]">{recipientSession.email}</span>
+          </p>
+          <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+
+        {editingProfile ? (
+          <OnboardingForm
+            googleSession={recipientSession}
+            initialUser={userRecord}
+            submitLabel="Save Profile Changes"
+            onSubmitProfile={handleUpdateSavedProfile}
+            onCancel={() => setEditingProfile(false)}
+          />
+        ) : (
+          <HostelSelectionForm
+            googleSession={recipientSession}
+            profileUser={userRecord}
+            approvedHostels={approvedHostels}
+            onEditProfile={() => setEditingProfile(true)}
+            onSubmit={handleOnboardingSubmit}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 2C. UPDATE / RESUBMIT DETAILS OR HOSTEL (from Rejected or Approved portal)
+  if (resubmitStage) {
+    const activeResubmitProfile = resubmitDraftProfile || userRecord;
+    return (
+      <div className="mx-auto max-w-3xl space-y-4 pb-16">
+        <div className="flex items-center justify-between px-1">
+          <p className="text-xs font-bold text-[#5C544D]">
+            Account: <span className="text-[#191817]">{recipientSession.email}</span>
+          </p>
+          <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+
+        {resubmitStage === 'profile' ? (
+          <OnboardingForm
+            googleSession={recipientSession}
+            initialUser={activeResubmitProfile}
+            submitLabel="Save & Continue to Hostel"
+            onSubmitProfile={handleResubmitProfileStep}
+            onCancel={() => {
+              setResubmitStage(null);
+              setResubmitDraftProfile(null);
+            }}
+          />
+        ) : (
+          <HostelSelectionForm
+            googleSession={recipientSession}
+            profileUser={activeResubmitProfile}
+            approvedHostels={approvedHostels}
+            isResubmitting={true}
+            onEditProfile={() => setResubmitStage('profile')}
+            onSubmit={handleOnboardingSubmit}
+            onCancelResubmit={() => {
+              setResubmitStage(null);
+              setResubmitDraftProfile(null);
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -498,7 +635,9 @@ export function RecipientPortal() {
                 label={
                   userRecord.role === 'guide'
                     ? `Guide (${userRecord.people_count} meals)`
-                    : 'Student (1 meal)'
+                    : isNonStudentRecord(userRecord)
+                      ? 'Working Professional (1 meal)'
+                      : 'Student (1 meal)'
                 }
               />
             </div>
@@ -514,13 +653,21 @@ export function RecipientPortal() {
                 </span>
               </div>
             ) : null}
-            {formatStudentAcademicLine(userRecord) ? (
+            {formatStudentAcademicLine(userRecord) ||
+            userRecord.student_id ||
+            userRecord.room_number ? (
               <div className="flex items-start justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#5C544D]">Student Info</span>
+                <span className="font-semibold text-[#5C544D]">
+                  {isNonStudentRecord(userRecord) ? 'Profile Info' : 'Education'}
+                </span>
                 <span className="text-right font-bold text-[#191817]">
-                  {formatStudentAcademicLine(userRecord)}
-                  {userRecord.student_id ? ` • ID: ${userRecord.student_id}` : ''}
-                  {userRecord.room_number ? ` • ${userRecord.room_number}` : ''}
+                  {[
+                    formatStudentAcademicLine(userRecord),
+                    userRecord.student_id ? `ID: ${userRecord.student_id}` : '',
+                    userRecord.room_number || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
                 </span>
               </div>
             ) : null}
@@ -615,7 +762,14 @@ export function RecipientPortal() {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <button type="button" onClick={() => setResubmitting(true)} className="fb-btn-coral">
+            <button
+              type="button"
+              onClick={() => {
+                setResubmitDraftProfile(null);
+                setResubmitStage('profile');
+              }}
+              className="fb-btn-coral"
+            >
               <RefreshCw className="h-4 w-4" />
               <span>Update &amp; Resubmit Details</span>
             </button>
@@ -687,7 +841,9 @@ export function RecipientPortal() {
                   label={
                     userRecord.role === 'guide'
                       ? `Guide • ${userRecord.people_count} meals`
-                      : 'Student • 1 meal'
+                      : isNonStudentRecord(userRecord)
+                        ? 'Resident • 1 meal'
+                        : 'Student • 1 meal'
                   }
                 />
               </div>
@@ -918,7 +1074,10 @@ export function RecipientPortal() {
 
                 <button
                   type="button"
-                  onClick={() => setResubmitting(true)}
+                  onClick={() => {
+                    setResubmitDraftProfile(null);
+                    setResubmitStage('hostel');
+                  }}
                   className="fb-btn-cream text-xs"
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-[#E66B50]" />
@@ -966,7 +1125,9 @@ export function RecipientPortal() {
                   <span>
                     {userRecord.role === 'guide'
                       ? `Guide (${userRecord.people_count} people/day)`
-                      : 'Student (1 meal/day)'}
+                      : isNonStudentRecord(userRecord)
+                        ? 'Working Professional (1 meal/day)'
+                        : 'Student (1 meal/day)'}
                   </span>
                 </p>
               </div>
@@ -980,24 +1141,90 @@ export function RecipientPortal() {
                   </p>
                 </div>
               ) : null}
-              {userRecord.college ? (
-                <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                  <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                    College / Institution
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-[#191817]">{userRecord.college}</p>
-                </div>
-              ) : null}
-              {userRecord.course || userRecord.semester ? (
-                <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                  <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                    Course &amp; Semester
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-[#191817]">
-                    {[userRecord.course, userRecord.semester].filter(Boolean).join(' • ')}
-                  </p>
-                </div>
-              ) : null}
+              {isNonStudentRecord(userRecord) ? (
+                <>
+                  <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                    <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                      Profile Category
+                    </p>
+                    <p className="mt-1 text-sm font-bold text-[#191817]">
+                      Working Professional / Non-Student
+                    </p>
+                  </div>
+                  {userRecord.profession ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        Profession / Occupation
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {userRecord.profession}
+                      </p>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  {userRecord.qualification || userRecord.program ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        Qualification &amp; Program
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {[
+                          userRecord.qualification,
+                          userRecord.program &&
+                          userRecord.program !== userRecord.qualification
+                            ? userRecord.program
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' • ')}
+                      </p>
+                    </div>
+                  ) : null}
+                  {userRecord.stream || userRecord.branch ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        Stream / Branch / Specialization
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {[userRecord.stream, userRecord.branch].filter(Boolean).join(' • ')}
+                      </p>
+                    </div>
+                  ) : null}
+                  {userRecord.academic_level ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        Current Class / Semester / Stage
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {userRecord.academic_level}
+                      </p>
+                    </div>
+                  ) : null}
+                  {userRecord.college ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        School / College / Institution
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {userRecord.college}
+                      </p>
+                    </div>
+                  ) : null}
+                  {!userRecord.qualification &&
+                  (userRecord.course || userRecord.semester) ? (
+                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
+                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+                        Course &amp; Semester
+                      </p>
+                      <p className="mt-1 text-sm font-bold text-[#191817]">
+                        {[userRecord.course, userRecord.semester].filter(Boolean).join(' • ')}
+                      </p>
+                    </div>
+                  ) : null}
+                </>
+              )}
               {userRecord.student_id || userRecord.room_number ? (
                 <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
                   <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
@@ -1018,7 +1245,10 @@ export function RecipientPortal() {
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setResubmitting(true)}
+                onClick={() => {
+                  setResubmitDraftProfile(null);
+                  setResubmitStage('profile');
+                }}
                 className="fb-btn-cream text-xs"
               >
                 <RefreshCw className="h-4 w-4 text-[#E66B50]" />

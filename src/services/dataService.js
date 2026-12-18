@@ -14,8 +14,17 @@ const PUBLIC_HOSTEL_COLUMNS =
   'id,name,address,landmark,parent_hostel_id,lat,lng,status,notes';
 const ADMIN_HOSTEL_COLUMNS =
   'id,name,address,landmark,pickup_phone,pickup_phone_2,parent_hostel_id,lat,lng,status,submitted_by_user_id,notes,created_at';
-const USER_COLUMNS =
+const LEGACY_USER_COLUMNS =
   'id,email,full_name,phone,gender,college,course,semester,student_id,room_number,role,hostel_id,people_count,status,created_at';
+const STRUCTURED_PROFILE_FIELDS = [
+  'qualification',
+  'program',
+  'branch',
+  'stream',
+  'academic_level',
+  'profession',
+];
+const USER_COLUMNS = `${LEGACY_USER_COLUMNS},${STRUCTURED_PROFILE_FIELDS.join(',')}`;
 const OVERRIDE_COLUMNS = 'id,user_id,ramadan_day,is_available,requested_count';
 const DISPATCH_COLUMNS = 'id,ramadan_day,hostel_id,status,marked_ready_at,meal_count_snapshot';
 const ADMIN_SETTINGS_COLUMNS =
@@ -49,6 +58,11 @@ let linkedAuthUserId = null;
 let lastSyncedAt = 0;
 let hostelsLastSyncedAt = 0;
 let visibilityListenerAttached = false;
+let structuredProfileSchemaReady = true;
+
+function getActiveUserColumns() {
+  return structuredProfileSchemaReady ? USER_COLUMNS : LEGACY_USER_COLUMNS;
+}
 
 // Runtime Supabase status & in-memory reactive cache
 let backendState = {
@@ -265,15 +279,47 @@ function normalizeUserRecord(userRow) {
     email,
     full_name: String(userRow.full_name || ''),
     phone: String(userRow.phone || ''),
+    qualification: String(userRow.qualification || ''),
+    program: String(userRow.program || ''),
+    branch: String(userRow.branch || ''),
+    stream: String(userRow.stream || ''),
+    academic_level: String(userRow.academic_level || ''),
+    profession: String(userRow.profession || ''),
   };
 }
 
-function omitStudentDetailFields(obj) {
+function omitStructuredProfileFields(obj) {
   const next = { ...obj };
+  STRUCTURED_PROFILE_FIELDS.forEach((field) => {
+    delete next[field];
+  });
+  return next;
+}
+
+function omitStudentDetailFields(obj) {
+  const next = omitStructuredProfileFields(obj);
   STUDENT_DETAIL_FIELDS.forEach((field) => {
     delete next[field];
   });
   return next;
+}
+
+async function runUserSelectWithSchemaFallback(buildQuery) {
+  const activeCols = getActiveUserColumns();
+  const res = await buildQuery(activeCols);
+  if (
+    res?.error &&
+    structuredProfileSchemaReady &&
+    STRUCTURED_PROFILE_FIELDS.some((col) => isMissingColumnError(res.error, col))
+  ) {
+    structuredProfileSchemaReady = false;
+    return buildQuery(LEGACY_USER_COLUMNS);
+  }
+  if (res?.error && structuredProfileSchemaReady && isMissingColumnError(res.error)) {
+    structuredProfileSchemaReady = false;
+    return buildQuery(LEGACY_USER_COLUMNS);
+  }
+  return res;
 }
 
 // LocalStorage fallback helpers
@@ -309,7 +355,11 @@ function readLocalDb() {
       return h;
     });
     parsed.users = parsed.users.map((u) => {
-      if (u.gender === undefined || u.course === undefined) {
+      if (
+        u.gender === undefined ||
+        u.course === undefined ||
+        u.qualification === undefined
+      ) {
         const seedMatch = seedUserById.get(u.id);
         migrated = true;
         return {
@@ -320,6 +370,12 @@ function readLocalDb() {
           semester: u.semester ?? seedMatch?.semester ?? '',
           student_id: u.student_id ?? seedMatch?.student_id ?? '',
           room_number: u.room_number ?? seedMatch?.room_number ?? '',
+          qualification: u.qualification ?? seedMatch?.qualification ?? '',
+          program: u.program ?? seedMatch?.program ?? '',
+          branch: u.branch ?? seedMatch?.branch ?? '',
+          stream: u.stream ?? seedMatch?.stream ?? '',
+          academic_level: u.academic_level ?? seedMatch?.academic_level ?? '',
+          profession: u.profession ?? seedMatch?.profession ?? '',
         };
       }
       return u;
@@ -823,11 +879,13 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       ? linkedAuthUserId !== authSession.user.id
         ? supabase.rpc('link_authenticated_user')
         : !remoteCache.isAdminVerified
-          ? supabase
-              .from('users')
-              .select(USER_COLUMNS)
-              .eq('auth_user_id', authSession.user.id)
-              .maybeSingle()
+          ? runUserSelectWithSchemaFallback((cols) =>
+              supabase
+                .from('users')
+                .select(cols)
+                .eq('auth_user_id', authSession.user.id)
+                .maybeSingle()
+            )
           : Promise.resolve(null)
       : Promise.resolve(null);
 
@@ -899,11 +957,13 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       } else {
         isAdmin = Boolean(remoteCache.isAdminVerified);
         if (!isAdmin) {
-          const userRes = await supabase
-            .from('users')
-            .select(USER_COLUMNS)
-            .eq('auth_user_id', session.user.id)
-            .maybeSingle();
+          const userRes = await runUserSelectWithSchemaFallback((cols) =>
+            supabase
+              .from('users')
+              .select(cols)
+              .eq('auth_user_id', session.user.id)
+              .maybeSingle()
+          );
           if (!userRes.error) {
             linkedUser = normalizeUserRecord(userRes.data);
           } else {
@@ -945,11 +1005,13 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       if (isAdmin) {
         const [usersRes, ovrRes, dispRes, settingsRes, delRes, invCatRes, invItemRes] =
           await Promise.all([
-            supabase
-              .from('users')
-              .select(USER_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(2000),
+            runUserSelectWithSchemaFallback((cols) =>
+              supabase
+                .from('users')
+                .select(cols)
+                .order('created_at', { ascending: false })
+                .limit(2000)
+            ),
             supabase.from('availability_overrides').select(OVERRIDE_COLUMNS).limit(10000),
             supabase.from('daily_dispatches').select(DISPATCH_COLUMNS).limit(1000),
             supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
@@ -1466,6 +1528,219 @@ export function getUserByEmail(email) {
   );
 }
 
+function cleanRecipientProfileFields({
+  full_name,
+  phone,
+  gender = '',
+  college = '',
+  course = '',
+  semester = '',
+  student_id = '',
+  room_number = '',
+  qualification = '',
+  program = '',
+  branch = '',
+  stream = '',
+  academic_level = '',
+  profession = '',
+}) {
+  return {
+    full_name: String(full_name || '').trim(),
+    phone: String(phone || '').trim(),
+    gender: gender === 'male' || gender === 'female' ? gender : '',
+    college: String(college || '').trim(),
+    course: String(course || '').trim(),
+    semester: String(semester || '').trim(),
+    student_id: String(student_id || '').trim(),
+    room_number: String(room_number || '').trim(),
+    qualification: String(qualification || '').trim(),
+    program: String(program || '').trim(),
+    branch: String(branch || '').trim(),
+    stream: String(stream || '').trim(),
+    academic_level: String(academic_level || '').trim(),
+    profession: String(profession || '').trim(),
+  };
+}
+
+/**
+ * Create or update the recipient's profile BEFORE hostel selection.
+ * Leaves hostel_id = NULL on initial creation so the user can choose a
+ * hostel/location separately afterward without losing their profile.
+ */
+export async function saveRecipientProfile({
+  email,
+  full_name,
+  phone,
+  gender = '',
+  college = '',
+  course = '',
+  semester = '',
+  student_id = '',
+  room_number = '',
+  qualification = '',
+  program = '',
+  branch = '',
+  stream = '',
+  academic_level = '',
+  profession = '',
+}) {
+  const cleaned = cleanRecipientProfileFields({
+    full_name,
+    phone,
+    gender,
+    college,
+    course,
+    semester,
+    student_id,
+    room_number,
+    qualification,
+    program,
+    branch,
+    stream,
+    academic_level,
+    profession,
+  });
+
+  if (isUsingLiveSupabase()) {
+    const rpcArgs = {
+      p_full_name: cleaned.full_name,
+      p_phone: cleaned.phone,
+      p_gender: cleaned.gender,
+      p_college: cleaned.college,
+      p_course: cleaned.course,
+      p_semester: cleaned.semester,
+      p_student_id: cleaned.student_id,
+      p_room_number: cleaned.room_number,
+      p_qualification: cleaned.qualification,
+      p_program: cleaned.program,
+      p_branch: cleaned.branch,
+      p_stream: cleaned.stream,
+      p_academic_level: cleaned.academic_level,
+      p_profession: cleaned.profession,
+    };
+
+    let { data, error } = await supabase.rpc('save_recipient_profile', rpcArgs);
+
+    if (error && isMissingFunctionError(error, 'save_recipient_profile')) {
+      const authUid = remoteCache.currentAuthUserId;
+      const authEmail = String(remoteCache.currentAuthEmail || email || '').trim().toLowerCase();
+      let existing =
+        remoteCache.users.find(
+          (u) => String(u?.email || '').trim().toLowerCase() === authEmail
+        ) || null;
+
+      if (!existing && authUid) {
+        const lookup = await runUserSelectWithSchemaFallback((cols) =>
+          supabase.from('users').select(cols).eq('auth_user_id', authUid).maybeSingle()
+        );
+        if (!lookup.error && lookup.data) {
+          existing = normalizeUserRecord(lookup.data);
+        }
+      }
+
+      const writePayload = structuredProfileSchemaReady
+        ? cleaned
+        : omitStructuredProfileFields(cleaned);
+
+      if (existing) {
+        const updRes = await supabase
+          .from('users')
+          .update(writePayload)
+          .eq('id', existing.id)
+          .select(getActiveUserColumns())
+          .single();
+        data = updRes.data;
+        error = updRes.error;
+        if (error && isMissingColumnError(error)) {
+          structuredProfileSchemaReady = false;
+          const retry = await supabase
+            .from('users')
+            .update(omitStructuredProfileFields(cleaned))
+            .eq('id', existing.id)
+            .select(LEGACY_USER_COLUMNS)
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
+      } else {
+        const insertPayload = {
+          ...writePayload,
+          auth_user_id: authUid,
+          email: authEmail,
+          role: 'student',
+          hostel_id: null,
+          people_count: 1,
+          status: 'pending',
+        };
+        const insRes = await supabase
+          .from('users')
+          .insert(insertPayload)
+          .select(getActiveUserColumns())
+          .single();
+        data = insRes.data;
+        error = insRes.error;
+        if (error && isMissingColumnError(error)) {
+          structuredProfileSchemaReady = false;
+          const retry = await supabase
+            .from('users')
+            .insert({
+              ...omitStructuredProfileFields(cleaned),
+              auth_user_id: authUid,
+              email: authEmail,
+              role: 'student',
+              hostel_id: null,
+              people_count: 1,
+              status: 'pending',
+            })
+            .select(LEGACY_USER_COLUMNS)
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+    }
+
+    if (error) throw error;
+    const normalizedSaved = normalizeUserRecord(data);
+    remoteCache = {
+      ...remoteCache,
+      users: normalizedSaved ? [normalizedSaved] : remoteCache.users,
+    };
+    emitDataChange();
+    return normalizedSaved || data;
+  }
+
+  const db = readLocalDb();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const existingUser = db.users.find(
+    (u) => String(u?.email || '').trim().toLowerCase() === normalizedEmail
+  );
+
+  const userPayload = existingUser
+    ? {
+        ...existingUser,
+        ...cleaned,
+        email: normalizedEmail,
+      }
+    : {
+        id: generateId('user'),
+        email: normalizedEmail,
+        ...cleaned,
+        role: 'student',
+        hostel_id: null,
+        people_count: 1,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+      };
+
+  const nextUsers = existingUser
+    ? db.users.map((u) => (u.id === existingUser.id ? userPayload : u))
+    : [...db.users, userPayload];
+
+  writeLocalDb({ ...db, users: nextUsers });
+  return userPayload;
+}
+
 export async function registerRecipient({
   email,
   full_name,
@@ -1476,6 +1751,12 @@ export async function registerRecipient({
   semester = '',
   student_id = '',
   room_number = '',
+  qualification = '',
+  program = '',
+  branch = '',
+  stream = '',
+  academic_level = '',
+  profession = '',
   role,
   people_count,
   hostel_id,
@@ -1487,6 +1768,12 @@ export async function registerRecipient({
   const cleanSemester = String(semester || '').trim();
   const cleanStudentId = String(student_id || '').trim();
   const cleanRoomNumber = String(room_number || '').trim();
+  const cleanQualification = String(qualification || '').trim();
+  const cleanProgram = String(program || '').trim();
+  const cleanBranch = String(branch || '').trim();
+  const cleanStream = String(stream || '').trim();
+  const cleanAcademicLevel = String(academic_level || '').trim();
+  const cleanProfession = String(profession || '').trim();
 
   if (isUsingLiveSupabase()) {
     const baseRpcArgs = {
@@ -1510,7 +1797,7 @@ export async function registerRecipient({
         : null,
     };
 
-    let { data, error } = await supabase.rpc('register_recipient_with_hostel', {
+    const legacyStudentRpcArgs = {
       ...baseRpcArgs,
       p_gender: cleanGender,
       p_college: cleanCollege,
@@ -1518,12 +1805,44 @@ export async function registerRecipient({
       p_semester: cleanSemester,
       p_student_id: cleanStudentId,
       p_room_number: cleanRoomNumber,
-    });
+    };
+
+    const fullStructuredRpcArgs = {
+      ...legacyStudentRpcArgs,
+      p_qualification: cleanQualification,
+      p_program: cleanProgram,
+      p_branch: cleanBranch,
+      p_stream: cleanStream,
+      p_academic_level: cleanAcademicLevel,
+      p_profession: cleanProfession,
+    };
+
+    let data = null;
+    let error = null;
+
+    if (structuredProfileSchemaReady) {
+      const res = await supabase.rpc('register_recipient_with_hostel', fullStructuredRpcArgs);
+      data = res.data;
+      error = res.error;
+      if (error && isMissingFunctionError(error, 'register_recipient_with_hostel')) {
+        structuredProfileSchemaReady = false;
+        const legacyRetry = await supabase.rpc(
+          'register_recipient_with_hostel',
+          legacyStudentRpcArgs
+        );
+        data = legacyRetry.data;
+        error = legacyRetry.error;
+      }
+    } else {
+      const res = await supabase.rpc('register_recipient_with_hostel', legacyStudentRpcArgs);
+      data = res.data;
+      error = res.error;
+    }
 
     if (error && isMissingFunctionError(error, 'register_recipient_with_hostel')) {
-      const retry = await supabase.rpc('register_recipient_with_hostel', baseRpcArgs);
-      data = retry.data;
-      error = retry.error;
+      const baseRetry = await supabase.rpc('register_recipient_with_hostel', baseRpcArgs);
+      data = baseRetry.data;
+      error = baseRetry.error;
     }
 
     if (error) throw error;
@@ -1592,6 +1911,12 @@ export async function registerRecipient({
     semester: cleanSemester,
     student_id: cleanStudentId,
     room_number: cleanRoomNumber,
+    qualification: cleanQualification,
+    program: cleanProgram,
+    branch: cleanBranch,
+    stream: cleanStream,
+    academic_level: cleanAcademicLevel,
+    profession: cleanProfession,
     role: 'student',
     hostel_id: finalHostelId,
     people_count: 1,
@@ -1624,31 +1949,48 @@ export async function updateUser(id, updates) {
   };
 
   if (isUsingLiveSupabase()) {
+    const initialPayload = structuredProfileSchemaReady
+      ? cleaned
+      : omitStructuredProfileFields(cleaned);
+
     let { data, error } = await supabase
       .from('users')
-      .update(cleaned)
+      .update(initialPayload)
       .eq('id', id)
-      .select(USER_COLUMNS)
+      .select(getActiveUserColumns())
       .single();
 
     if (error && isMissingColumnError(error)) {
-      const retry = await supabase
+      structuredProfileSchemaReady = false;
+      const retryStructured = await supabase
         .from('users')
-        .update(omitStudentDetailFields(cleaned))
+        .update(omitStructuredProfileFields(cleaned))
         .eq('id', id)
-        .select(USER_COLUMNS)
+        .select(LEGACY_USER_COLUMNS)
         .single();
-      data = retry.data;
-      error = retry.error;
+      data = retryStructured.data;
+      error = retryStructured.error;
+
+      if (error && isMissingColumnError(error)) {
+        const retryLegacy = await supabase
+          .from('users')
+          .update(omitStudentDetailFields(cleaned))
+          .eq('id', id)
+          .select(LEGACY_USER_COLUMNS)
+          .single();
+        data = retryLegacy.data;
+        error = retryLegacy.error;
+      }
     }
 
     if (error) throw error;
+    const normalized = normalizeUserRecord(data) || data;
     remoteCache = {
       ...remoteCache,
-      users: remoteCache.users.map((u) => (u.id === id ? data : u)),
+      users: remoteCache.users.map((u) => (u.id === id ? normalized : u)),
     };
     emitDataChange();
-    return data;
+    return normalized;
   }
 
   const db = readLocalDb();
@@ -2454,7 +2796,7 @@ export function getKitchenSummaryForDay(ramadanDay) {
   const subApprovedHostels = approvedHostels.filter((h) => Boolean(h.parent_hostel_id));
   const hostelMap = new Map(hostels.map((h) => [h.id, h]));
   const pendingHostels = hostels.filter((h) => h.status === 'pending');
-  const pendingUsers = users.filter((u) => u.status === 'pending');
+  const pendingUsers = users.filter((u) => u.status === 'pending' && Boolean(u.hostel_id));
   const pendingDeletionRequestsCount = (db.deletion_requests || []).filter(
     (r) => r.status === 'pending'
   ).length;

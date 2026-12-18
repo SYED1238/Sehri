@@ -8,7 +8,7 @@ import {
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { GoogleLogoIcon } from '../../components/GlassUI';
+import { AnimatedGoogleButton } from '../../components/AnimatedGoogleButton';
 
 export function AdminLoginGate({
   backend,
@@ -45,9 +45,12 @@ export function AdminLoginGate({
     try {
       const res = await onGoogleLogin();
       if (res && !res.ok) {
+        setGoogleBusy(false);
         setError(res.error);
+      } else {
+        window.setTimeout(() => setGoogleBusy(false), 5000);
       }
-    } finally {
+    } catch {
       setGoogleBusy(false);
     }
   };
@@ -96,21 +99,14 @@ export function AdminLoginGate({
         {/* Google Sign-In Option for Admin when Supabase is live */}
         {isLiveSupabase ? (
           <div className="space-y-3">
-            <button
-              type="button"
-              disabled={googleBusy}
+            <AnimatedGoogleButton
+              loading={googleBusy}
+              primaryLabel="Continue with Google (Admin)"
+              secondaryPrefix="Sign in to manage"
+              secondaryHighlight="Markaz Sehri"
+              fullWidth={true}
               onClick={handleGoogleAdmin}
-              className="fb-btn-white w-full"
-            >
-              {googleBusy ? (
-                <Loader2 className="h-4.5 w-4.5 animate-spin text-[#E66B50]" />
-              ) : (
-                <GoogleLogoIcon />
-              )}
-              <span>
-                {googleBusy ? 'Redirecting to Google...' : 'Continue with Google (Admin)'}
-              </span>
-            </button>
+            />
 
             {!googleReady ? (
               <p className="text-center text-[11px] font-medium text-[#8B5A12]">

@@ -59,6 +59,12 @@ export function AdminPeopleTab({
           (u.college || '').toLowerCase().includes(q) ||
           (u.course || '').toLowerCase().includes(q) ||
           (u.semester || '').toLowerCase().includes(q) ||
+          (u.qualification || '').toLowerCase().includes(q) ||
+          (u.program || '').toLowerCase().includes(q) ||
+          (u.branch || '').toLowerCase().includes(q) ||
+          (u.stream || '').toLowerCase().includes(q) ||
+          (u.academic_level || '').toLowerCase().includes(q) ||
+          (u.profession || '').toLowerCase().includes(q) ||
           (u.student_id || '').toLowerCase().includes(q) ||
           (u.room_number || '').toLowerCase().includes(q) ||
           (u.gender || '').toLowerCase().includes(q) ||
@@ -72,13 +78,20 @@ export function AdminPeopleTab({
   const handleEditSave = (e) => {
     e.preventDefault();
     if (!editingUser) return;
+    const nextSemester = String(editingUser.academic_level || editingUser.semester || '').trim();
     onUpdateUser(editingUser.id, {
       full_name: editingUser.full_name,
       phone: editingUser.phone,
       gender: editingUser.gender || '',
       college: String(editingUser.college || '').trim(),
       course: String(editingUser.course || '').trim(),
-      semester: String(editingUser.semester || '').trim(),
+      semester: nextSemester,
+      qualification: String(editingUser.qualification || '').trim(),
+      program: String(editingUser.program || '').trim(),
+      branch: String(editingUser.branch || '').trim(),
+      stream: String(editingUser.stream || '').trim(),
+      academic_level: nextSemester,
+      profession: String(editingUser.profession || '').trim(),
       student_id: String(editingUser.student_id || '').trim(),
       room_number: String(editingUser.room_number || '').trim(),
       role: editingUser.role,
@@ -259,7 +272,12 @@ export function AdminPeopleTab({
                   <p className="flex items-start gap-1.5 text-xs font-semibold text-[#B64D36]">
                     <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B64D36]" />
                     <span className="min-w-0 break-words">
-                      Hostel: {hostel ? hostel.name : 'Unassigned'}
+                      Hostel:{' '}
+                      {hostel
+                        ? hostel.name
+                        : u.status === 'pending'
+                          ? 'Profile created — awaiting hostel selection'
+                          : 'Unassigned'}
                     </span>
                   </p>
                 </div>
@@ -430,20 +448,93 @@ export function AdminPeopleTab({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold text-[#24211E]">
-                  Semester / Year
+                  Semester / Academic Level
                 </label>
-                <select
-                  value={editingUser.semester || ''}
-                  onChange={(e) => setEditingUser((u) => ({ ...u, semester: e.target.value }))}
-                  className="fb-input font-semibold"
-                >
-                  <option value="">Not specified</option>
+                <input
+                  type="text"
+                  list="admin-semester-options"
+                  value={editingUser.academic_level || editingUser.semester || ''}
+                  onChange={(e) =>
+                    setEditingUser((u) => ({
+                      ...u,
+                      semester: e.target.value,
+                      academic_level: e.target.value,
+                    }))
+                  }
+                  placeholder="e.g. Semester 4, 2nd PUC, CRMI"
+                  className="fb-input"
+                />
+                <datalist id="admin-semester-options">
                   {SEMESTER_OPTIONS.map((sem) => (
-                    <option key={sem} value={sem}>
-                      {sem}
-                    </option>
+                    <option key={sem} value={sem} />
                   ))}
-                </select>
+                </datalist>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                  Qualification
+                </label>
+                <input
+                  type="text"
+                  value={editingUser.qualification || ''}
+                  onChange={(e) =>
+                    setEditingUser((u) => ({ ...u, qualification: e.target.value }))
+                  }
+                  placeholder="e.g. Engineering, PUC, Medical"
+                  className="fb-input"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                  Profession (if non-student)
+                </label>
+                <input
+                  type="text"
+                  value={editingUser.profession || ''}
+                  onChange={(e) =>
+                    setEditingUser((u) => ({ ...u, profession: e.target.value }))
+                  }
+                  placeholder="e.g. Software / IT Professional"
+                  className="fb-input"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Program</label>
+                <input
+                  type="text"
+                  value={editingUser.program || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, program: e.target.value }))}
+                  placeholder="e.g. B.Tech, B.E., MBBS"
+                  className="fb-input"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                  Branch / Combination
+                </label>
+                <input
+                  type="text"
+                  value={editingUser.branch || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, branch: e.target.value }))}
+                  placeholder="e.g. CSE, PCMC"
+                  className="fb-input"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Stream</label>
+                <input
+                  type="text"
+                  value={editingUser.stream || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, stream: e.target.value }))}
+                  placeholder="e.g. Science, Commerce"
+                  className="fb-input"
+                />
               </div>
             </div>
 

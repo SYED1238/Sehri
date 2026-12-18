@@ -155,7 +155,7 @@ export function AdminPortal() {
   }
 
   const summary = getKitchenSummaryForDay(selectedDay);
-  const pendingUsers = getUsers({ status: 'pending' });
+  const pendingUsers = getUsers({ status: 'pending' }).filter((u) => Boolean(u.hostel_id));
   const pendingHostels = getHostels({ status: 'pending' });
   const allDeletionRequests = getDeletionRequests();
   const pendingDeletionRequests = allDeletionRequests.filter((r) => r.status === 'pending');
