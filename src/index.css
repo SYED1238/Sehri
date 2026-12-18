@@ -402,6 +402,143 @@
   animation: shake-subtle 0.35s ease-in-out;
 }
 
+/* Animated Continue with Google -> Start registration for your Sehri CTA */
+@keyframes sehriBorderOrbit {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes sehriGlowBreathe {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes sehriLightSweep {
+  0% {
+    transform: translateX(-135%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(235%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes sehriGradientFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes sehriSparkleTwinkle {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.16) rotate(10deg);
+  }
+}
+
+.sehri-cta-glow {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(243, 179, 79, 0.36) 0%,
+    rgba(230, 107, 80, 0.24) 55%,
+    transparent 80%
+  );
+  filter: blur(12px);
+  animation: sehriGlowBreathe 3.8s ease-in-out infinite;
+}
+
+.sehri-cta-border-spin {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 520px;
+  height: 520px;
+  background: conic-gradient(
+    from 0deg,
+    #DFD5C5 0deg,
+    #DFD5C5 150deg,
+    #E66B50 212deg,
+    #F3B34F 268deg,
+    #FFF4E2 304deg,
+    #E66B50 338deg,
+    #DFD5C5 360deg
+  );
+  animation: sehriBorderOrbit 4.8s linear infinite;
+  will-change: transform;
+}
+
+.sehri-cta-shimmer {
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 46%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(243, 179, 79, 0.14) 30%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(230, 107, 80, 0.14) 70%,
+    transparent 100%
+  );
+  animation: sehriLightSweep 1.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.sehri-gradient-text {
+  background: linear-gradient(
+    90deg,
+    #D9573B 0%,
+    #E66B50 32%,
+    #D9822B 64%,
+    #D9573B 100%
+  );
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sehriGradientFlow 3.4s ease infinite;
+}
+
+.sehri-sparkle-twinkle {
+  animation: sehriSparkleTwinkle 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sehri-cta-glow,
+  .sehri-cta-border-spin,
+  .sehri-cta-shimmer,
+  .sehri-gradient-text,
+  .sehri-sparkle-twinkle {
+    animation: none !important;
+  }
+}
+
 @media print {
   body {
     background: #ffffff !important;

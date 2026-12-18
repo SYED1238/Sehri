@@ -797,10 +797,42 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
   notifyListenersOnly();
 
   try {
-    const [googleEnabled, configRes] = await Promise.all([
-      checkGoogleProviderSetting(),
-      supabase.rpc('get_public_app_config'),
-    ]);
+    const shouldFetchPublicHostels =
+      force ||
+      hostelsLastSyncedAt === 0 ||
+      Date.now() - hostelsLastSyncedAt > HOSTELS_CACHE_TTL_MS;
+
+    const sessionPromise =
+      authSession === undefined
+        ? supabase.auth.getSession().then((r) => r?.data?.session || null)
+        : Promise.resolve(authSession);
+
+    const prefetchUserPromise = authSession?.user
+      ? linkedAuthUserId !== authSession.user.id
+        ? supabase.rpc('link_authenticated_user')
+        : !remoteCache.isAdminVerified
+          ? supabase
+              .from('users')
+              .select(USER_COLUMNS)
+              .eq('auth_user_id', authSession.user.id)
+              .maybeSingle()
+          : Promise.resolve(null)
+      : Promise.resolve(null);
+
+    const [googleEnabled, configRes, session, prefetchedUserRes, prefetchedHostelsRes] =
+      await Promise.all([
+        checkGoogleProviderSetting(),
+        supabase.rpc('get_public_app_config'),
+        sessionPromise,
+        prefetchUserPromise,
+        shouldFetchPublicHostels
+          ? supabase
+              .from('hostels')
+              .select(PUBLIC_HOSTEL_COLUMNS)
+              .order('created_at', { ascending: true })
+              .limit(500)
+          : Promise.resolve(null),
+      ]);
 
     if (configRes.error) {
       backendState = {
@@ -815,11 +847,6 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     }
 
     const publicCfg = configRes.data || {};
-    let session = authSession;
-    if (session === undefined) {
-      const { data } = await supabase.auth.getSession();
-      session = data?.session || null;
-    }
 
     const nextCache = {
       ...remoteCache,
@@ -833,7 +860,24 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     let linkedUser = null;
 
     if (session?.user) {
-      if (linkedAuthUserId !== session.user.id) {
+      if (authSession?.user && prefetchedUserRes) {
+        if (linkedAuthUserId !== session.user.id) {
+          if (!prefetchedUserRes.error) {
+            linkedAuthUserId = session.user.id;
+          }
+          isAdmin = Boolean(prefetchedUserRes.data?.is_admin);
+          linkedUser = prefetchedUserRes.data?.user || null;
+        } else {
+          isAdmin = Boolean(remoteCache.isAdminVerified);
+          if (!isAdmin) {
+            if (!prefetchedUserRes.error) {
+              linkedUser = prefetchedUserRes.data || null;
+            } else {
+              linkedUser = remoteCache.users[0] || null;
+            }
+          }
+        }
+      } else if (linkedAuthUserId !== session.user.id) {
         const linkRes = await supabase.rpc('link_authenticated_user');
         if (!linkRes.error) {
           linkedAuthUserId = session.user.id;
@@ -860,15 +904,20 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       linkedAuthUserId = null;
     }
 
-    const shouldRefreshHostels =
-      force ||
-      hostelsLastSyncedAt === 0 ||
-      Date.now() - hostelsLastSyncedAt > HOSTELS_CACHE_TTL_MS ||
-      remoteCache.isAdminVerified !== isAdmin ||
-      linkedUser?.status === 'pending' ||
-      remoteCache.hostels.some((h) => h.id === linkedUser?.hostel_id && h.status === 'pending');
+    let hostelsFetched = false;
+    if (prefetchedHostelsRes && !prefetchedHostelsRes.error && Array.isArray(prefetchedHostelsRes.data)) {
+      nextCache.hostels = prefetchedHostelsRes.data;
+      hostelsLastSyncedAt = Date.now();
+      hostelsFetched = true;
+    }
 
-    if (shouldRefreshHostels) {
+    const needsSecondPassHostels =
+      (isAdmin && (!hostelsFetched || remoteCache.isAdminVerified !== isAdmin)) ||
+      (!hostelsFetched &&
+        (linkedUser?.status === 'pending' ||
+          remoteCache.hostels.some((h) => h.id === linkedUser?.hostel_id && h.status === 'pending')));
+
+    if (needsSecondPassHostels) {
       const hostelsRes = await supabase
         .from('hostels')
         .select(isAdmin ? ADMIN_HOSTEL_COLUMNS : PUBLIC_HOSTEL_COLUMNS)

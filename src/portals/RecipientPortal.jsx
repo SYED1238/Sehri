@@ -55,7 +55,6 @@ import {
 import { formatGenderLabel, formatStudentAcademicLine } from '../utils/studentUtils';
 import {
   AnnouncementBanner,
-  GoogleLogoIcon,
   MobileBottomNav,
   StatusBadge,
 } from '../components/GlassUI';
@@ -65,6 +64,7 @@ import { HostelsOverviewMap } from '../components/MapComponents';
 import { GoogleSignInModal } from './recipient/GoogleSignInModal';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
+import { SehriGoogleButton } from './recipient/SehriGoogleButton';
 
 export function RecipientPortal() {
   const { auth, backend, settings } = useMarkazState();
@@ -104,10 +104,12 @@ export function RecipientPortal() {
     if (backend.schemaReady && backend.googleOAuthEnabled) {
       setOauthStarting(true);
       const res = await signInWithGoogleOAuth('recipient');
-      setOauthStarting(false);
       if (!res.ok) {
+        setOauthStarting(false);
         showToast(res.error, { type: 'error' });
         setGoogleModalOpen(true);
+      } else {
+        window.setTimeout(() => setOauthStarting(false), 5000);
       }
       return;
     }
@@ -227,6 +229,34 @@ export function RecipientPortal() {
     });
   };
 
+  // 0. OAUTH CALLBACK / SESSION HYDRATION GUARD (never flash landing page or wrong form while loading)
+  const waitingForAccountHydration =
+    Boolean(auth.resolving) ||
+    (recipientSession?.provider === 'google_supabase' && backend.mode === 'checking');
+
+  if (waitingForAccountHydration) {
+    return (
+      <div className="mx-auto max-w-md py-12 sm:py-20">
+        <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
+            <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
+              Markaz Sehri
+            </p>
+            <h2 className="font-display text-xl font-extrabold tracking-[-0.02em] text-[#191817]">
+              {recipientSession ? 'Loading your Sehri status...' : 'Completing Google Sign-In...'}
+            </h2>
+            <p className="text-xs leading-relaxed text-[#5C544D]">
+              Verifying your account and hostel registration.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // 1. UNAUTHENTICATED VIEW
   if (!recipientSession) {
     return (
@@ -259,21 +289,13 @@ export function RecipientPortal() {
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
-              <button
-                type="button"
-                disabled={oauthStarting}
+              <SehriGoogleButton
+                oauthStarting={oauthStarting}
                 onClick={handlePrimaryGoogleClick}
-                className="fb-btn-white"
-              >
-                {oauthStarting ? (
-                  <Loader2 className="h-5 w-5 animate-spin text-[#E66B50]" />
-                ) : (
-                  <GoogleLogoIcon />
-                )}
-                <span>{oauthStarting ? 'Redirecting to Google...' : 'Continue with Google'}</span>
-              </button>
+              />
 
-              {!backend.schemaReady || !backend.googleOAuthEnabled ? (
+              {backend.mode !== 'checking' &&
+              (!backend.schemaReady || backend.googleOAuthEnabled === false) ? (
                 <button
                   type="button"
                   onClick={() => setGoogleModalOpen(true)}

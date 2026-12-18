@@ -15,6 +15,8 @@ import {
 
 const AUTH_STORAGE_KEY = 'markaz_sehri_auth_v1';
 const OAUTH_TARGET_KEY = 'markaz_sehri_oauth_target_v1';
+const TWA_SESSION_KEY = 'markaz_twa_app_android_v1';
+const OAUTH_TARGET_TTL_MS = 15 * 60 * 1000;
 const AUTH_EVENT = 'markaz:auth-changed';
 
 const authListeners = new Set();
@@ -22,6 +24,133 @@ let supabaseAuthInitialized = false;
 let initialAuthHandled = false;
 let lastHandledAuthUid = null;
 let liveSupabaseUser = null;
+let authResolveSafetyTimer = null;
+
+function isTwaContext() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('app') === 'android') {
+      window.sessionStorage.setItem(TWA_SESSION_KEY, '1');
+      return true;
+    }
+    if (window.sessionStorage.getItem(TWA_SESSION_KEY) === '1') return true;
+    if (typeof document !== 'undefined' && (document.referrer || '').startsWith('android-app://')) {
+      return true;
+    }
+    return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches);
+  } catch {
+    return false;
+  }
+}
+
+function buildPortalRedirectUrl(path = '/') {
+  if (typeof window === 'undefined') return undefined;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${window.location.origin}${normalizedPath}${isTwaContext() ? '?app=android' : ''}`;
+}
+
+function setOAuthTargetPortal(targetPortal) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(OAUTH_TARGET_KEY, targetPortal);
+  } catch {
+    // ignore sessionStorage unavailable
+  }
+  try {
+    window.localStorage.setItem(
+      OAUTH_TARGET_KEY,
+      JSON.stringify({ target: targetPortal, ts: Date.now() })
+    );
+  } catch {
+    // ignore localStorage unavailable
+  }
+}
+
+function consumeOAuthTargetPortal() {
+  if (typeof window === 'undefined') return 'recipient';
+  let target = '';
+  try {
+    target = window.sessionStorage.getItem(OAUTH_TARGET_KEY) || '';
+    window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    const raw = window.localStorage.getItem(OAUTH_TARGET_KEY);
+    window.localStorage.removeItem(OAUTH_TARGET_KEY);
+    if (!target && raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.target && Date.now() - Number(parsed.ts || 0) < OAUTH_TARGET_TTL_MS) {
+        target = parsed.target;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return target || 'recipient';
+}
+
+function cleanOAuthQueryParams() {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    const authParams = ['code', 'state', 'error', 'error_code', 'error_description', 'sb_flow_id'];
+    let changed = false;
+    for (const key of authParams) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (isTwaContext() && url.searchParams.get('app') !== 'android') {
+      url.searchParams.set('app', 'android');
+      changed = true;
+    }
+    if (url.hash && /(access_token|refresh_token|error)=/.test(url.hash)) {
+      url.hash = '';
+      changed = true;
+    }
+    if (changed) {
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+  } catch {
+    // ignore malformed URL
+  }
+}
+
+function hasOAuthCallbackInUrl() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const searchParams = new URLSearchParams(window.location.search);
+    if (searchParams.has('error') || searchParams.has('error_description')) {
+      return false;
+    }
+    if (searchParams.has('code')) return true;
+    const hash = window.location.hash || '';
+    return /(?:^#|&)access_token=/.test(hash) && !/(?:^#|&)error=/.test(hash);
+  } catch {
+    return false;
+  }
+}
+
+function hasStoredSupabaseSessionToken() {
+  if (typeof window === 'undefined' || !isSupabaseConfigured()) return false;
+  try {
+    const rawKeys = Object.keys(window.localStorage);
+    return rawKeys.some((k) => {
+      if (!/^sb-.*-auth-token$/.test(k)) return false;
+      const val = window.localStorage.getItem(k);
+      return Boolean(val && val !== 'null' && val !== '{}');
+    });
+  } catch {
+    return false;
+  }
+}
+
+let oauthCallbackPending = hasOAuthCallbackInUrl();
+let initialAuthResolved = !isSupabaseConfigured();
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
@@ -110,93 +239,110 @@ async function handleSupabaseSessionUpdate(event, session) {
     if (errDesc) {
       const auth = readLocalAuth();
       writeLocalAuth({ ...auth, oauthError: errDesc });
-      window.history.replaceState({}, '', window.location.pathname);
+      cleanOAuthQueryParams();
     }
   }
 
-  await refreshSupabaseData({ authSession: session || null });
+  try {
+    await refreshSupabaseData({ authSession: session || null });
 
-  if (!session?.user) {
-    if (isUsingLiveSupabase()) {
-      const auth = readLocalAuth();
-      if (auth.recipientSession?.provider === 'google_supabase' || auth.adminSession?.viaSupabase) {
+    if (!session?.user) {
+      consumeOAuthTargetPortal();
+      cleanOAuthQueryParams();
+      if (isUsingLiveSupabase()) {
+        const auth = readLocalAuth();
+        if (auth.recipientSession?.provider === 'google_supabase' || auth.adminSession?.viaSupabase) {
+          oauthCallbackPending = false;
+          initialAuthResolved = true;
+          writeLocalAuth({
+            ...auth,
+            recipientSession:
+              auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
+            adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
+          });
+          return;
+        }
+      }
+      oauthCallbackPending = false;
+      initialAuthResolved = true;
+      notifyAuthListeners();
+      return;
+    }
+
+    const targetPortal = consumeOAuthTargetPortal();
+    cleanOAuthQueryParams();
+
+    const userEmail = String(session.user.email || '').trim().toLowerCase();
+    const fullName =
+      session.user.user_metadata?.full_name ||
+      session.user.user_metadata?.name ||
+      userEmail.split('@')[0];
+
+    const auth = readLocalAuth();
+
+    if (targetPortal === 'admin') {
+      if (isAdminVerifiedInSupabase()) {
+        oauthCallbackPending = false;
+        initialAuthResolved = true;
         writeLocalAuth({
           ...auth,
-          recipientSession:
-            auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
-          adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
-        });
-      }
-    }
-    notifyAuthListeners();
-    return;
-  }
-
-  const targetPortal =
-    typeof window !== 'undefined'
-      ? window.sessionStorage.getItem(OAUTH_TARGET_KEY) || 'recipient'
-      : 'recipient';
-  if (typeof window !== 'undefined') {
-    window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
-    if (window.location.search.includes('code=')) {
-      window.history.replaceState({}, '', window.location.pathname);
-    }
-  }
-
-  const userEmail = String(session.user.email || '').trim().toLowerCase();
-  const fullName =
-    session.user.user_metadata?.full_name ||
-    session.user.user_metadata?.name ||
-    userEmail.split('@')[0];
-
-  const auth = readLocalAuth();
-
-  if (targetPortal === 'admin') {
-    if (isAdminVerifiedInSupabase()) {
-      writeLocalAuth({
-        ...auth,
-        oauthError: null,
-        adminSession: {
-          email: userEmail,
-          signedInAt: new Date().toISOString(),
-          viaSupabase: true,
-        },
-      });
-    } else {
-      lastHandledAuthUid = null;
-      await supabase.auth.signOut();
-      liveSupabaseUser = null;
-      writeLocalAuth({
-        ...auth,
-        adminSession: null,
-        oauthError:
-          'Unauthorized Admin Email. Access is restricted to registered Markaz coordinators.',
-      });
-    }
-    return;
-  }
-
-  writeLocalAuth({
-    ...auth,
-    oauthError: null,
-    recipientSession: {
-      email: userEmail,
-      name: fullName,
-      avatarUrl: session.user.user_metadata?.avatar_url || null,
-      provider: 'google_supabase',
-      authUserId: session.user.id,
-      signedInAt: new Date().toISOString(),
-    },
-    ...(isAdminVerifiedInSupabase() && auth.adminSession?.viaSupabase
-      ? {
+          oauthError: null,
           adminSession: {
             email: userEmail,
-            signedInAt: auth.adminSession.signedInAt,
+            signedInAt: new Date().toISOString(),
             viaSupabase: true,
           },
-        }
-      : {}),
-  });
+        });
+      } else {
+        lastHandledAuthUid = null;
+        await supabase.auth.signOut();
+        liveSupabaseUser = null;
+        oauthCallbackPending = false;
+        initialAuthResolved = true;
+        writeLocalAuth({
+          ...auth,
+          adminSession: null,
+          oauthError:
+            'Unauthorized Admin Email. Access is restricted to registered Markaz coordinators.',
+        });
+      }
+      return;
+    }
+
+    oauthCallbackPending = false;
+    initialAuthResolved = true;
+    writeLocalAuth({
+      ...auth,
+      oauthError: null,
+      recipientSession: {
+        email: userEmail,
+        name: fullName,
+        avatarUrl: session.user.user_metadata?.avatar_url || null,
+        provider: 'google_supabase',
+        authUserId: session.user.id,
+        signedInAt: new Date().toISOString(),
+      },
+      ...(isAdminVerifiedInSupabase() && auth.adminSession?.viaSupabase
+        ? {
+            adminSession: {
+              email: userEmail,
+              signedInAt: auth.adminSession.signedInAt,
+              viaSupabase: true,
+            },
+          }
+        : {}),
+    });
+  } finally {
+    if (authResolveSafetyTimer) {
+      clearTimeout(authResolveSafetyTimer);
+      authResolveSafetyTimer = null;
+    }
+    if (oauthCallbackPending || !initialAuthResolved) {
+      oauthCallbackPending = false;
+      initialAuthResolved = true;
+      notifyAuthListeners();
+    }
+  }
 }
 
 export function initSupabaseAuth() {
@@ -208,6 +354,37 @@ export function initSupabaseAuth() {
     setTimeout(() => {
       void handleSupabaseSessionUpdate(event, session);
     }, 0);
+  });
+
+  // Never let the OAuth resolving spinner hang indefinitely on slow/stalled TWA handoffs
+  if (oauthCallbackPending || !initialAuthResolved) {
+    authResolveSafetyTimer = window.setTimeout(() => {
+      authResolveSafetyTimer = null;
+      if (!oauthCallbackPending && initialAuthResolved) return;
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => handleSupabaseSessionUpdate('INITIAL_SESSION', data?.session || null))
+        .catch(() => {
+          oauthCallbackPending = false;
+          initialAuthResolved = true;
+          notifyAuthListeners();
+        });
+    }, 10000);
+  }
+
+  // Recover cleanly if Chrome Custom Tabs / Android TWA restores a frozen page via bfcache
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted || hasOAuthCallbackInUrl()) {
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          const nextUid = data?.session?.user?.id || null;
+          if (hasOAuthCallbackInUrl() || nextUid !== lastHandledAuthUid) {
+            void handleSupabaseSessionUpdate('SIGNED_IN', data?.session || null);
+          }
+        })
+        .catch(() => {});
+    }
   });
 }
 
@@ -231,6 +408,14 @@ export function clearOAuthError() {
 
 export function getAuthState() {
   const auth = readLocalAuth();
+  const supabaseConfigured = isSupabaseConfigured();
+  const hasStoredSupabaseSession =
+    supabaseConfigured &&
+    (auth.recipientSession?.provider === 'google_supabase' || hasStoredSupabaseSessionToken());
+  const resolving =
+    supabaseConfigured &&
+    (oauthCallbackPending || (!initialAuthResolved && hasStoredSupabaseSession));
+
   if (isUsingLiveSupabase() && liveSupabaseUser) {
     const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
     const name =
@@ -240,6 +425,7 @@ export function getAuthState() {
 
     return {
       ...auth,
+      resolving,
       recipientSession: auth.recipientSession || {
         email,
         name,
@@ -250,7 +436,10 @@ export function getAuthState() {
       },
     };
   }
-  return auth;
+  return {
+    ...auth,
+    resolving,
+  };
 }
 
 // ============================================================================
@@ -279,24 +468,12 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
     };
   }
 
-  if (typeof window !== 'undefined') {
-    window.sessionStorage.setItem(OAUTH_TARGET_KEY, targetPortal);
-  }
+  setOAuthTargetPortal(targetPortal);
 
   // Preserve the Android TWA launch marker across Google's external OAuth round-trip.
   // Without this, the callback returns to "/" or "/admin" without ?app=android;
   // PlatformGate can then mistake the authenticated TWA session for a normal Android browser.
-  const redirectTo = (() => {
-    if (typeof window === 'undefined') return undefined;
-
-    const isTwaSession =
-      new URLSearchParams(window.location.search).get('app') === 'android' ||
-      window.sessionStorage.getItem('markaz_twa_app_android_v1') === '1' ||
-      window.matchMedia?.('(display-mode: standalone)').matches;
-
-    const path = targetPortal === 'admin' ? '/admin' : '/';
-    return `${window.location.origin}${path}${isTwaSession ? '?app=android' : ''}`;
-  })();
+  const redirectTo = buildPortalRedirectUrl(targetPortal === 'admin' ? '/admin' : '/');
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
@@ -424,14 +601,11 @@ export async function signInAdminWithMagicLink(email) {
   if (!normalizedEmail || !normalizedEmail.includes('@')) {
     return { ok: false, error: 'Please enter a valid coordinator email address.' };
   }
-  if (typeof window !== 'undefined') {
-    window.sessionStorage.setItem(OAUTH_TARGET_KEY, 'admin');
-  }
+  setOAuthTargetPortal('admin');
   const { error } = await supabase.auth.signInWithOtp({
     email: normalizedEmail,
     options: {
-      emailRedirectTo:
-        typeof window !== 'undefined' ? `${window.location.origin}/admin` : undefined,
+      emailRedirectTo: buildPortalRedirectUrl('/admin'),
     },
   });
   if (error) return { ok: false, error: error.message };

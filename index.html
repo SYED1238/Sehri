@@ -31,7 +31,39 @@
     <title>Markaz Sehri — Ramadan Meal Distribution</title>
   </head>
   <body class="min-h-screen bg-[#F5F0E7] text-[#24211E] selection:bg-[#E66B50] selection:text-[#FAF7F1]">
-    <div id="root"></div>
+    <div id="root">
+      <style>
+        @keyframes mzSpin{to{transform:rotate(360deg)}}
+        @keyframes mzDelayedShow{to{opacity:1;pointer-events:auto}}
+        .mz-boot-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#F5F0E7;font-family:'Inter',ui-sans-serif,system-ui,sans-serif;color:#24211E}
+        .mz-boot-card{width:100%;max-width:340px;background:#FAF7F1;border:1px solid #DFD5C5;border-radius:28px;padding:28px 24px;text-align:center;box-shadow:0 18px 40px -24px rgba(25,24,23,0.18)}
+        .mz-boot-spin{width:34px;height:34px;margin:0 auto 14px;border-radius:9999px;border:3px solid #DFD5C5;border-top-color:#E66B50;animation:mzSpin .85s linear infinite}
+        .mz-boot-title{margin:0;font-weight:800;font-size:17px;color:#191817;letter-spacing:-0.02em}
+        .mz-boot-sub{margin:6px 0 0;font-size:12.5px;color:#5C544D;line-height:1.45}
+        .mz-boot-actions{margin-top:16px;opacity:0;pointer-events:none;animation:mzDelayedShow .35s ease 6s forwards;display:flex;flex-direction:column;gap:8px}
+        .mz-boot-btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:8px 16px;border-radius:9999px;border:none;background:#E66B50;color:#FAF7F1;font-size:12.5px;font-weight:700;cursor:pointer}
+        .mz-boot-btn-sec{border:1px solid #DFD5C5;background:#EDE5D8;color:#191817}
+      </style>
+      <div class="mz-boot-wrap" role="status" aria-live="polite">
+        <div class="mz-boot-card">
+          <div class="mz-boot-spin" aria-hidden="true"></div>
+          <p class="mz-boot-title">Markaz<span style="color:#E66B50">Sehri</span></p>
+          <p class="mz-boot-sub">Loading your Sehri portal...</p>
+          <div class="mz-boot-actions">
+            <button type="button" class="mz-boot-btn" onclick="window.location.reload()">
+              Refresh App
+            </button>
+            <button
+              type="button"
+              class="mz-boot-btn mz-boot-btn-sec"
+              onclick="(async()=>{try{if('caches' in window){const ks=await caches.keys();await Promise.all(ks.map(k=>caches.delete(k)));}if('serviceWorker' in navigator){const rs=await navigator.serviceWorker.getRegistrations();await Promise.all(rs.map(r=>r.unregister()));}}finally{window.location.reload();}})()"
+            >
+              Clear Cache &amp; Reload
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

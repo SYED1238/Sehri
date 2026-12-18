@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Component, Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from './components/ToastProvider';
 import { PortalNavbar } from './components/PortalNavbar';
@@ -14,6 +14,81 @@ const RiderPortal = lazy(() =>
 const AdminPortal = lazy(() =>
   import('./portals/AdminPortal').then((m) => ({ default: m.AdminPortal }))
 );
+
+class RootErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected application error.',
+    };
+  }
+
+  handleReload = () => {
+    window.location.reload();
+  };
+
+  handleResetAndReload = async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      const isTwa =
+        new URLSearchParams(window.location.search).get('app') === 'android' ||
+        window.sessionStorage.getItem('markaz_twa_app_android_v1') === '1';
+      window.localStorage.removeItem('markaz_sehri_auth_v1');
+      window.location.replace(isTwa ? '/?app=android' : '/');
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  render() {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F0E7] px-4 py-10">
+        <div className="glass-card-strong w-full max-w-md rounded-[30px] p-7 text-center space-y-4">
+          <h1 className="font-display text-xl font-extrabold text-[#191817]">
+            Markaz<span className="text-[#E66B50]">Sehri</span>
+          </h1>
+          <p className="text-sm leading-relaxed text-[#5C544D]">
+            Something interrupted loading this screen. Refresh to continue, or reset sign-in state
+            if this happened right after Google Sign-In.
+          </p>
+          {this.state.errorMessage ? (
+            <p className="rounded-2xl border border-[#DFD5C5] bg-[#EDE5D8]/70 px-3 py-2 text-[11px] font-medium text-[#5C544D]">
+              {this.state.errorMessage}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button type="button" onClick={this.handleReload} className="fb-btn-coral text-xs">
+              Reload App
+            </button>
+            <button
+              type="button"
+              onClick={this.handleResetAndReload}
+              className="fb-btn-cream text-xs"
+            >
+              Reset Sign-In &amp; Reload
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
 
 function RouteLoadingFallback() {
   return (
@@ -52,10 +127,12 @@ function AppShell() {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <ToastProvider>
-        <AppShell />
-      </ToastProvider>
-    </BrowserRouter>
+    <RootErrorBoundary>
+      <BrowserRouter>
+        <ToastProvider>
+          <AppShell />
+        </ToastProvider>
+      </BrowserRouter>
+    </RootErrorBoundary>
   );
 }

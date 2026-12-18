@@ -3,6 +3,7 @@ import {
   Building2,
   ClipboardCheck,
   LayoutDashboard,
+  Loader2,
   LogOut,
   MailPlus,
   Package,
@@ -116,6 +117,29 @@ export function AdminPortal() {
       setRefreshing(false);
     }
   };
+
+  if (!adminSession && (auth.resolving || (isUsingLiveSupabase() && backend.mode === 'checking'))) {
+    return (
+      <div className="mx-auto max-w-md py-12 sm:py-20">
+        <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
+            <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
+              Markaz Admin
+            </p>
+            <h2 className="font-display text-xl font-extrabold tracking-[-0.02em] text-[#191817]">
+              Verifying Coordinator Session...
+            </h2>
+            <p className="text-xs leading-relaxed text-[#5C544D]">
+              Checking your authorized Markaz coordinator credentials.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!adminSession) {
     return (
