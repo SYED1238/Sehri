@@ -1,0 +1,485 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Building2,
+  ClipboardCheck,
+  LayoutDashboard,
+  LogOut,
+  MailPlus,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
+import { useMarkazState } from '../hooks/useMarkazState';
+import { useToast } from '../components/ToastProvider';
+import { GlassModal, MobileBottomNav } from '../components/GlassUI';
+import {
+  approveAndPurgeDeletionRequest,
+  approveHostel,
+  approveUser,
+  bulkApproveUsers,
+  createHostel,
+  deleteHostel,
+  deleteUser,
+  dismissDeletionRequest,
+  getDeletionRequests,
+  getHostels,
+  getKitchenSummaryForDay,
+  getUsers,
+  isUsingLiveSupabase,
+  manualRefreshData,
+  markAllHostelsReady,
+  rejectHostel,
+  rejectUser,
+  resetDemoData,
+  setHostelDispatchStatus,
+  setUserDayAvailability,
+  updateHostel,
+  updateSettings,
+  updateUser,
+} from '../services/dataService';
+import {
+  clearOAuthError,
+  getActiveAdminSession,
+  signInAdmin,
+  signInAdminWithMagicLink,
+  signInWithGoogleOAuth,
+  signOutAdmin,
+} from '../services/authService';
+import { AdminLoginGate } from './admin/AdminLoginGate';
+import { AdminDashboardTab } from './admin/AdminDashboardTab';
+import { AdminHostelsTab } from './admin/AdminHostelsTab';
+import { AdminApprovalsTab } from './admin/AdminApprovalsTab';
+import { AdminPeopleTab } from './admin/AdminPeopleTab';
+import { AdminSettingsTab } from './admin/AdminSettingsTab';
+import { AdminEmailsManager } from './admin/AdminEmailsManager';
+
+export function AdminPortal() {
+  const { auth, backend, db, settings } = useMarkazState();
+  const { showToast } = useToast();
+
+  const adminSession = getActiveAdminSession();
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [approvalsSubTab, setApprovalsSubTab] = useState(null);
+  const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
+  const [adminsModalOpen, setAdminsModalOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    setSelectedDay(Number(settings.current_ramadan_day) || 14);
+  }, [settings.current_ramadan_day]);
+
+  useEffect(() => {
+    if (auth.oauthError) {
+      showToast(auth.oauthError, { type: 'error' });
+      clearOAuthError();
+    }
+  }, [auth.oauthError, showToast]);
+
+  const handleLogin = (email) => {
+    const res = signInAdmin(email);
+    if (res.ok) {
+      showToast(`Admin signed in: ${res.session.email}`, { type: 'success' });
+    } else {
+      showToast(res.error, { type: 'error' });
+    }
+    return res;
+  };
+
+  const handleSignOut = async () => {
+    await signOutAdmin();
+    showToast('Signed out of Admin Portal', { type: 'amber' });
+  };
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await manualRefreshData();
+      showToast('Synced latest approvals, people & kitchen dispatches', { type: 'success' });
+    } catch (err) {
+      showToast(err?.message || 'Unable to refresh right now.', { type: 'error' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  if (!adminSession) {
+    return (
+      <AdminLoginGate
+        backend={backend}
+        oauthError={auth.oauthError}
+        demoAuthorizedEmails={settings.authorized_admin_emails || ['admin@markaz.org']}
+        onLogin={handleLogin}
+        onGoogleLogin={() => signInWithGoogleOAuth('admin')}
+        onMagicLinkLogin={signInAdminWithMagicLink}
+      />
+    );
+  }
+
+  const summary = getKitchenSummaryForDay(selectedDay);
+  const pendingUsers = getUsers({ status: 'pending' });
+  const pendingHostels = getHostels({ status: 'pending' });
+  const allDeletionRequests = getDeletionRequests();
+  const pendingDeletionRequests = allDeletionRequests.filter((r) => r.status === 'pending');
+  const completedDeletionRequests = allDeletionRequests.filter((r) => r.status === 'completed');
+
+  const navItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'hostels', label: 'Hostels', icon: Building2 },
+    {
+      id: 'approvals',
+      label: 'Approvals',
+      icon: ClipboardCheck,
+      badge: summary.totalPendingApprovals,
+    },
+    { id: 'people', label: 'People', icon: Users },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  const runAction = async (fn, successMsg) => {
+    try {
+      const result = await fn();
+      if (successMsg) showToast(successMsg, { type: 'success' });
+      return result;
+    } catch (err) {
+      showToast(err?.message || 'Action failed. Check admin permissions.', { type: 'error' });
+      return null;
+    }
+  };
+
+  const handleSetDispatchStatus = async (day, hostelId, status) => {
+    try {
+      const disp = await setHostelDispatchStatus(day, hostelId, status);
+      const hostelName = db.hostels.find((h) => h.id === hostelId)?.name || 'Hostel';
+      if (status === 'ready') {
+        showToast(
+          `${hostelName} marked READY (${disp.meal_count_snapshot} packages) — visible in Rider Portal!`,
+          { type: 'success', title: 'Dispatched to Riders' }
+        );
+      } else if (status === 'completed') {
+        showToast(`${hostelName} marked Completed`, { type: 'success' });
+      } else {
+        showToast(`${hostelName} reverted to Preparing`, { type: 'amber' });
+      }
+    } catch (err) {
+      showToast(err?.message || 'Failed to update dispatch status.', { type: 'error' });
+    }
+  };
+
+  const handleMarkAllReady = async (day) => {
+    try {
+      const count = await markAllHostelsReady(day);
+      showToast(`Marked ${count} hostel(s) READY for Rider pickup!`, {
+        type: 'success',
+        title: 'All Hostels Dispatched',
+      });
+    } catch (err) {
+      showToast(err?.message || 'Failed to mark hostels ready.', { type: 'error' });
+    }
+  };
+
+  const handleApproveUser = async (user, hasPendingHostel) => {
+    await runAction(
+      () => approveUser(user.id),
+      hasPendingHostel
+        ? `Approved ${user.full_name} and published their new hostel!`
+        : `Approved ${user.full_name}`
+    );
+  };
+
+  const handleBulkApproveUsers = async (userIds) => {
+    await runAction(
+      () => bulkApproveUsers(userIds),
+      `Approved ${userIds.length} selected registration(s)!`
+    );
+  };
+
+  const handleRejectUser = async (user) => {
+    try {
+      await rejectUser(user.id);
+      showToast(`Marked ${user.full_name} as Not Approved`, { type: 'amber' });
+    } catch (err) {
+      showToast(err?.message || 'Failed to reject user.', { type: 'error' });
+    }
+  };
+
+  const handleApproveHostel = async (hostel) => {
+    try {
+      const { approvedUsersCount } = await approveHostel(hostel.id);
+      showToast(
+        `Published ${hostel.name}${approvedUsersCount ? ` & approved ${approvedUsersCount} linked request(s)` : ''}!`,
+        { type: 'success' }
+      );
+    } catch (err) {
+      showToast(err?.message || 'Failed to approve hostel.', { type: 'error' });
+    }
+  };
+
+  const handleRejectHostel = async (hostel) => {
+    try {
+      await rejectHostel(hostel.id);
+      showToast(`Rejected new place request: ${hostel.name}`, { type: 'amber' });
+    } catch (err) {
+      showToast(err?.message || 'Failed to reject hostel.', { type: 'error' });
+    }
+  };
+
+  const handleApproveAndPurgeDeletion = async (reqItem) => {
+    try {
+      const res = await approveAndPurgeDeletionRequest(reqItem.id, adminSession.email);
+      const found = Boolean(res?.purgedUser || res?.purged_user_found);
+      showToast(
+        found
+          ? `Purged account & availability records for ${reqItem.email}`
+          : `Completed deletion request for ${reqItem.email} (no active profile found)`,
+        { type: 'success', title: 'User Data Purged' }
+      );
+    } catch (err) {
+      showToast(err?.message || 'Failed to purge user data.', { type: 'error' });
+    }
+  };
+
+  const handleDismissDeletionRequest = async (reqItem) => {
+    await runAction(
+      () => dismissDeletionRequest(reqItem.id),
+      `Removed deletion request log for ${reqItem.email}`
+    );
+  };
+
+  return (
+    <div className="mx-auto max-w-[1220px] space-y-5 pb-32 sm:pb-14">
+      {/* FoodBliz Dark Charcoal Admin Command Header */}
+      <section className="no-print rounded-[28px] border border-[#2C2824] bg-[#191817] p-5 text-[#FAF7F1] shadow-[0_24px_48px_-22px_rgba(25,24,23,0.45)] sm:px-7 sm:py-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_22px_-10px_rgba(230,107,80,0.75)]">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-base font-extrabold text-[#FAF7F1] sm:text-lg">
+                  Markaz Coordinator Control
+                </h1>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#E66B50]/20 px-2.5 py-0.5 text-[10px] font-bold tracking-[0.12em] text-[#F3B34F] uppercase">
+                  {isUsingLiveSupabase() ? 'Live DB' : 'Demo'}
+                </span>
+              </div>
+              <p className="break-all text-xs text-[#FAF7F1]/65">
+                Signed in as{' '}
+                <span className="font-semibold text-[#FAF7F1]">{adminSession.email}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={refreshing || backend.hydrating}
+              onClick={handleManualRefresh}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/8 px-4 py-2 text-xs font-semibold text-[#FAF7F1] transition hover:bg-white/14 disabled:opacity-60"
+              title="Sync latest approvals, people & dispatches"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#F3B34F] ${
+                  refreshing || backend.hydrating ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAdminsModalOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#E66B50]/50 bg-[#E66B50]/18 px-4 py-2 text-xs font-bold text-[#FAF7F1] transition hover:bg-[#E66B50]"
+            >
+              <MailPlus className="h-3.5 w-3.5 text-[#F3B34F]" />
+              <span>Admins ({(settings.authorized_admin_emails || []).length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/8 px-4 py-2 text-xs font-semibold text-[#FAF7F1] transition hover:bg-white/14"
+            >
+              <LogOut className="h-3.5 w-3.5 text-[#F3B34F]" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 hidden flex-wrap items-center gap-2 border-t border-white/10 pt-3.5 sm:flex">
+          {navItems.map(({ id, label, icon: Icon, badge }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition-all ${
+                activeTab === id
+                  ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_24px_-12px_rgba(230,107,80,0.85)]'
+                  : 'text-[#FAF7F1]/75 hover:bg-white/10 hover:text-[#FAF7F1]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{label}</span>
+              {badge > 0 ? (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                    activeTab === id
+                      ? 'bg-[#FAF7F1] text-[#191817]'
+                      : 'bg-[#F3B34F] text-[#191817]'
+                  }`}
+                >
+                  {badge}
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {activeTab === 'dashboard' && (
+        <AdminDashboardTab
+          selectedDay={selectedDay}
+          onSelectDay={setSelectedDay}
+          settings={settings}
+          summary={summary}
+          onSetDispatchStatus={handleSetDispatchStatus}
+          onMarkAllReady={handleMarkAllReady}
+          onOpenApprovals={() => {
+            setApprovalsSubTab(
+              pendingUsers.length === 0 &&
+                pendingHostels.length === 0 &&
+                pendingDeletionRequests.length > 0
+                ? 'deletions'
+                : null
+            );
+            setActiveTab('approvals');
+          }}
+          onNotify={(msg, type = 'success') => showToast(msg, { type })}
+        />
+      )}
+
+      {activeTab === 'hostels' && (
+        <AdminHostelsTab
+          summary={summary}
+          users={db.users}
+          onCreateHostel={(data) =>
+            void runAction(async () => {
+              const h = await createHostel(data);
+              showToast(`Added hostel: ${h.name}`, { type: 'success' });
+            })
+          }
+          onUpdateHostel={(id, updates) =>
+            void runAction(async () => {
+              const h = await updateHostel(id, updates);
+              showToast(`Updated ${h?.name || 'hostel'}`, { type: 'success' });
+            })
+          }
+          onDeleteHostel={(id) =>
+            void runAction(async () => {
+              await deleteHostel(id);
+              showToast('Hostel removed', { type: 'amber' });
+            })
+          }
+        />
+      )}
+
+      {activeTab === 'approvals' && (
+        <AdminApprovalsTab
+          pendingUsers={pendingUsers}
+          pendingHostels={pendingHostels}
+          pendingDeletionRequests={pendingDeletionRequests}
+          completedDeletionRequests={completedDeletionRequests}
+          allHostels={db.hostels}
+          allUsers={db.users}
+          requestedSubTab={approvalsSubTab}
+          onSubTabChange={setApprovalsSubTab}
+          onApproveUser={handleApproveUser}
+          onBulkApproveUsers={handleBulkApproveUsers}
+          onRejectUser={handleRejectUser}
+          onApproveHostel={handleApproveHostel}
+          onRejectHostel={handleRejectHostel}
+          onApproveAndPurgeDeletion={handleApproveAndPurgeDeletion}
+          onDismissDeletionRequest={handleDismissDeletionRequest}
+        />
+      )}
+
+      {activeTab === 'people' && (
+        <AdminPeopleTab
+          users={db.users}
+          hostels={db.hostels}
+          settings={settings}
+          pendingDeletionCount={pendingDeletionRequests.length}
+          onOpenDeletionQueue={() => {
+            setApprovalsSubTab('deletions');
+            setActiveTab('approvals');
+          }}
+          onUpdateUser={(id, updates) =>
+            void runAction(async () => {
+              const u = await updateUser(id, updates);
+              showToast(`Updated ${u?.full_name || 'user'}`, { type: 'success' });
+            })
+          }
+          onDeleteUser={(u) =>
+            void runAction(async () => {
+              await deleteUser(u.id);
+              showToast(`Removed ${u.full_name}`, { type: 'amber' });
+            })
+          }
+          onSetUserDayAvailability={(u, day, nextVal) =>
+            void runAction(async () => {
+              await setUserDayAvailability(u.id, day, nextVal);
+              showToast(
+                `${u.full_name} — Day ${day} set to ${nextVal ? 'ON (Need Sehri)' : 'OFF (Skip)'}`,
+                { type: nextVal ? 'success' : 'amber' }
+              );
+            })
+          }
+        />
+      )}
+
+      {activeTab === 'settings' && (
+        <AdminSettingsTab
+          settings={settings}
+          currentAdminEmail={adminSession.email}
+          liveSupabase={isUsingLiveSupabase()}
+          onUpdateSettings={(partial, msg) =>
+            void runAction(
+              () => updateSettings(partial),
+              msg || 'System settings updated'
+            )
+          }
+          onResetDemoData={() =>
+            void runAction(
+              () => resetDemoData(),
+              'Demo data restored (~540 meals across 6 hostels)'
+            )
+          }
+        />
+      )}
+
+      <GlassModal
+        open={adminsModalOpen}
+        onClose={() => setAdminsModalOpen(false)}
+        eyebrow="ADMIN ACCESS CONTROL"
+        title="Manage Authorized Admin Emails"
+        subtitle="Any email added here can log in as an Admin at /admin."
+      >
+        <AdminEmailsManager
+          authorizedEmails={settings.authorized_admin_emails || []}
+          currentAdminEmail={adminSession.email}
+          compact={true}
+          onUpdateSettings={(partial, msg) =>
+            void runAction(
+              () => updateSettings(partial),
+              msg || 'Authorized admin emails updated'
+            )
+          }
+        />
+      </GlassModal>
+
+      <MobileBottomNav items={navItems} activeId={activeTab} onChange={setActiveTab} />
+    </div>
+  );
+}

@@ -1,0 +1,415 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+:root {
+  --fb-ivory: #F5F0E7;
+  --fb-ivory-elevated: #FAF7F1;
+  --fb-cream: #EDE5D8;
+  --fb-cream-deep: #E3D8C6;
+  --fb-coral: #E66B50;
+  --fb-coral-hover: #D4583D;
+  --fb-amber: #F3B34F;
+  --fb-charcoal: #191817;
+  --fb-charcoal-soft: #262320;
+  --fb-ink: #24211E;
+  --fb-ink-muted: #5C544D;
+  --fb-ink-subtle: #82786F;
+  --fb-border: #DFD5C5;
+  --fb-border-dark: rgba(255, 255, 255, 0.12);
+}
+
+@theme inline {
+  --color-background: var(--fb-ivory);
+  --color-foreground: var(--fb-ink);
+  --color-ivory: var(--fb-ivory);
+  --color-ivory-elevated: var(--fb-ivory-elevated);
+  --color-cream: var(--fb-cream);
+  --color-coral: var(--fb-coral);
+  --color-amber: var(--fb-amber);
+  --color-charcoal: var(--fb-charcoal);
+  --color-ink: var(--fb-ink);
+  --color-ink-muted: var(--fb-ink-muted);
+  --font-display: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--fb-ivory);
+    color: var(--fb-ink);
+  }
+
+  body {
+    min-height: 100%;
+    background-color: var(--fb-ivory);
+    color: var(--fb-ink);
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  ::selection {
+    background-color: var(--fb-coral);
+    color: var(--fb-ivory-elevated);
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #EDE5D8;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #C9B9A2;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #E66B50;
+  }
+}
+
+/* Signature FoodBliz Gradients */
+.fb-strip-gradient {
+  background: linear-gradient(
+    95deg,
+    #191817 0%,
+    #281E1A 34%,
+    #B64D36 68%,
+    #E66B50 86%,
+    #F3B34F 100%
+  );
+}
+
+.fb-dark-coral-gradient {
+  background: linear-gradient(
+    102deg,
+    #191817 0%,
+    #261D1A 42%,
+    #C65239 82%,
+    #E66B50 100%
+  );
+}
+
+.fb-amber-coral-gradient {
+  background: linear-gradient(
+    145deg,
+    #F5BE62 0%,
+    #F3B34F 48%,
+    #EA8152 100%
+  );
+}
+
+.fb-cta-gradient {
+  background:
+    radial-gradient(circle at 86% 24%, rgba(243, 179, 79, 0.28) 0%, transparent 45%),
+    radial-gradient(circle at 18% 85%, rgba(230, 107, 80, 0.34) 0%, transparent 48%),
+    linear-gradient(135deg, #191817 0%, #241D1A 55%, #191817 100%);
+}
+
+/* FoodBliz Editorial Surfaces */
+@layer components {
+  .glass-card {
+    background-color: #FAF7F1;
+    border: 1px solid #DFD5C5;
+    box-shadow: 0 18px 40px -24px rgba(25, 24, 23, 0.16);
+  }
+
+  .glass-card-strong {
+    background-color: #FAF7F1;
+    border: 1px solid #DFD5C5;
+    box-shadow: 0 24px 48px -22px rgba(25, 24, 23, 0.2);
+  }
+
+  .glass-subtle {
+    background-color: #EDE5D8;
+    border: 1px solid #DFD5C5;
+  }
+
+  /* Signature FoodBliz Pill Buttons */
+  .fb-btn-charcoal {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 9999px;
+    background-color: #191817;
+    padding: 0.65rem 1.5rem;
+    font-size: 14px;
+    font-weight: 600;
+    color: #FAF7F1;
+    box-shadow: 0 14px 28px -14px rgba(25, 24, 23, 0.6);
+    transition: all 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+  }
+  .fb-btn-charcoal:hover:not(:disabled) {
+    transform: translateY(-2px);
+    background-color: #2E2A27;
+  }
+  .fb-btn-charcoal:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .fb-btn-coral {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 9999px;
+    background-color: #E66B50;
+    padding: 0.65rem 1.5rem;
+    font-size: 14px;
+    font-weight: 600;
+    color: #FAF7F1;
+    box-shadow: 0 10px 22px -10px rgba(230, 107, 80, 0.65);
+    transition: all 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+  }
+  .fb-btn-coral:hover:not(:disabled) {
+    transform: translateY(-2px);
+    background-color: #D4583D;
+    box-shadow: 0 14px 26px -10px rgba(230, 107, 80, 0.8);
+  }
+  .fb-btn-coral:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .fb-btn-cream {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 9999px;
+    border: 1px solid #DFD5C5;
+    background-color: #EDE5D8;
+    padding: 0.6rem 1.35rem;
+    font-size: 14px;
+    font-weight: 600;
+    color: #191817;
+    transition: all 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+  }
+  .fb-btn-cream:hover:not(:disabled) {
+    transform: translateY(-2px);
+    border-color: #C9B9A2;
+    background-color: #E5DAC8;
+  }
+  .fb-btn-cream:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .fb-btn-white {
+    display: inline-flex;
+    min-height: 48px;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    border-radius: 9999px;
+    border: 1px solid #D4C7B4;
+    background-color: #FFFFFF;
+    padding: 0.75rem 1.5rem;
+    font-size: 14.5px;
+    font-weight: 600;
+    color: #191817;
+    box-shadow: 0 8px 20px -12px rgba(25, 24, 23, 0.22);
+    transition: all 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+  }
+  .fb-btn-white:hover:not(:disabled) {
+    transform: translateY(-2px);
+    border-color: rgba(25, 24, 23, 0.4);
+    background-color: #FAF7F1;
+  }
+
+  .fb-input {
+    width: 100%;
+    border-radius: 16px;
+    border: 1px solid #DFD5C5;
+    background-color: #FFFFFF;
+    padding: 0.65rem 0.95rem;
+    font-size: 14px;
+    color: #24211E;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+  }
+  .fb-input::placeholder {
+    color: #82786F;
+  }
+  .fb-input:focus {
+    outline: none;
+    border-color: #E66B50;
+    box-shadow: 0 0 0 3px rgba(230, 107, 80, 0.16);
+  }
+}
+
+.fb-hover-card {
+  transition:
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 250ms ease;
+}
+.fb-hover-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 24px 48px -20px rgba(25, 24, 23, 0.14);
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* FoodBliz Styled Leaflet Maps */
+.markaz-map.leaflet-container {
+  background: #EDE5D8;
+  font-family: inherit;
+}
+
+.markaz-map .leaflet-control-zoom {
+  border: 1px solid #DFD5C5 !important;
+  border-radius: 16px !important;
+  overflow: hidden;
+  box-shadow: 0 10px 24px -10px rgba(25, 24, 23, 0.25) !important;
+}
+
+.markaz-map .leaflet-control-zoom a {
+  background-color: #FAF7F1 !important;
+  color: #191817 !important;
+  border-bottom: 1px solid #DFD5C5 !important;
+}
+
+.markaz-map .leaflet-control-zoom a:hover {
+  background-color: #EDE5D8 !important;
+  color: #E66B50 !important;
+}
+
+.markaz-map .leaflet-control-attribution {
+  background: rgba(250, 247, 241, 0.88) !important;
+  color: #5C544D !important;
+  font-size: 10px !important;
+  padding: 2px 6px !important;
+  border-top-left-radius: 8px;
+}
+
+.markaz-map .leaflet-control-attribution a {
+  color: #E66B50 !important;
+  font-weight: 600;
+}
+
+.markaz-map .leaflet-popup-content-wrapper,
+.markaz-map .leaflet-popup-tip {
+  background: #FAF7F1 !important;
+  color: #24211E !important;
+  border: 1px solid #DFD5C5;
+  border-radius: 18px !important;
+  box-shadow: 0 18px 36px -14px rgba(25, 24, 23, 0.28);
+}
+
+.markaz-map .leaflet-popup-content {
+  margin: 12px 14px !important;
+}
+
+.markaz-map .leaflet-popup-close-button {
+  color: #82786F !important;
+}
+
+/* FoodBliz Styled MapLibre GL (Ola Maps) Controls & Popups */
+.maplibregl-map {
+  font-family: inherit;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 16px !important;
+  border: 1px solid #DFD5C5 !important;
+  background: #FAF7F1 !important;
+  box-shadow: 0 10px 24px -10px rgba(25, 24, 23, 0.25) !important;
+  overflow: hidden;
+}
+
+.maplibregl-ctrl-group button {
+  background-color: #FAF7F1 !important;
+  color: #191817 !important;
+}
+
+.maplibregl-ctrl-group button:hover {
+  background-color: #EDE5D8 !important;
+}
+
+.maplibregl-popup-content {
+  background: #FAF7F1 !important;
+  color: #24211E !important;
+  border: 1px solid #DFD5C5;
+  border-radius: 18px !important;
+  padding: 12px 14px !important;
+  box-shadow: 0 18px 36px -14px rgba(25, 24, 23, 0.28) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: #FAF7F1 !important;
+  border-bottom-color: #FAF7F1 !important;
+}
+
+.maplibregl-popup-close-button {
+  color: #82786F !important;
+  font-size: 16px !important;
+  padding: 4px 8px !important;
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(250, 247, 241, 0.88) !important;
+  color: #5C544D !important;
+  font-size: 10px !important;
+  border-top-left-radius: 8px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes fbPulseSoft {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}
+
+.fb-pulse-dot {
+  animation: fbPulseSoft 2.4s ease-in-out infinite;
+}
+
+@keyframes shake-subtle {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.animate-shake {
+  animation: shake-subtle 0.35s ease-in-out;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  header,
+  nav,
+  .no-print {
+    display: none !important;
+  }
+}

@@ -1,0 +1,19 @@
+# Dependencies & build
+node_modules/
+dist/
+.vite/
+
+# Local environment secrets (never commit .env.local)
+.env
+.env.local
+.env.*.local
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+
+# Android TWA signing keys & build outputs
+android-twa/*.keystore
+android-twa/*.apk
+android-twa/*.aab
+android-twa/app/

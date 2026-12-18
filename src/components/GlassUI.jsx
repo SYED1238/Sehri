@@ -1,0 +1,197 @@
+import React, { useEffect } from 'react';
+import { Megaphone, X } from 'lucide-react';
+
+export function GoogleLogoIcon({ className = 'h-5 w-5 shrink-0' }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
+
+const BADGE_STYLES = {
+  approved: 'border-[#B9DBC9] bg-[#EAF6EF] text-[#17593A]',
+  ready: 'border-[#E66B50]/45 bg-[#E66B50]/14 text-[#B64D36]',
+  completed: 'border-[#DFD5C5] bg-[#191817] text-[#FAF7F1]',
+  pending: 'border-[#F3B34F]/55 bg-[#F3B34F]/18 text-[#8B5A12]',
+  preparing: 'border-[#DFD5C5] bg-[#EDE5D8] text-[#5C544D]',
+  rejected: 'border-[#E66B50]/45 bg-[#FCEAE6] text-[#9E3520]',
+  student: 'border-[#DFD5C5] bg-[#FAF7F1] text-[#24211E]',
+  guide: 'border-[#E66B50]/35 bg-[#FFF2EE] text-[#B64D36]',
+};
+
+const BADGE_LABELS = {
+  approved: 'Approved',
+  ready: 'Ready for Rider',
+  completed: 'Completed',
+  pending: 'Pending Approval',
+  preparing: 'Preparing',
+  rejected: 'Not Approved',
+  student: 'Student',
+  guide: 'Guide',
+};
+
+export function StatusBadge({ status, label, className = '' }) {
+  const key = String(status || '').toLowerCase();
+  const style = BADGE_STYLES[key] || 'border-[#DFD5C5] bg-[#FAF7F1] text-[#24211E]';
+  const text = label || BADGE_LABELS[key] || status;
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-0.5 text-[11px] font-bold tracking-[0.01em] ${style} ${className}`}
+    >
+      {key === 'ready' || key === 'pending' ? (
+        <span
+          className={`fb-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full ${
+            key === 'ready' ? 'bg-[#E66B50]' : 'bg-[#D9822B]'
+          }`}
+        />
+      ) : null}
+      {text}
+    </span>
+  );
+}
+
+/**
+ * Thumb-friendly FoodBliz-styled mobile bottom pill navigation bar.
+ */
+export function MobileBottomNav({ items, activeId, onChange }) {
+  return (
+    <nav
+      aria-label="Portal sections"
+      className="no-print fixed right-3 bottom-3 left-3 z-40 sm:hidden pb-safe"
+    >
+      <div className="mx-auto flex max-w-md items-center justify-around gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 p-1.5 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md">
+        {items.map((item) => {
+          const Icon = item.icon;
+          const active = item.id === activeId;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onChange(item.id)}
+              className={`relative flex min-h-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1 text-[11px] font-bold transition-all duration-200 ${
+                active
+                  ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_20px_-10px_rgba(25,24,23,0.55)]'
+                  : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
+              }`}
+            >
+              <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#F3B34F]' : ''}`} />
+              <span className="max-w-full truncate">{item.label}</span>
+              {item.badge > 0 ? (
+                <span
+                  className={`absolute top-1 right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold ${
+                    active ? 'bg-[#E66B50] text-[#FAF7F1]' : 'bg-[#E66B50] text-[#FAF7F1]'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+export function GlassModal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  eyebrow,
+  maxWidth = 'max-w-lg',
+  children,
+}) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#191817]/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className={`relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-[30px] border border-[#DFD5C5] bg-[#FAF7F1] shadow-2xl sm:rounded-[30px] ${maxWidth}`}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[#DFD5C5] px-6 py-5">
+          <div>
+            {eyebrow ? (
+              <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.14em] text-[#E66B50]">
+                {eyebrow}
+              </p>
+            ) : null}
+            <h3 className="font-display text-[20px] font-extrabold tracking-[-0.025em] text-[#191817]">
+              {title}
+            </h3>
+            {subtitle ? <p className="mt-0.5 text-[13px] text-[#5C544D]">{subtitle}</p> : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7] text-[#191817] transition-colors hover:bg-[#EDE5D8]"
+            aria-label="Close modal"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-6">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * High-visibility Markaz Coordinator broadcast banner for Recipients & Riders.
+ */
+export function AnnouncementBanner({ notice, className = '' }) {
+  const text = String(notice || '').trim();
+  if (!text) return null;
+
+  return (
+    <div
+      role="status"
+      className={`flex items-start gap-3 rounded-[22px] border border-[#E66B50]/40 bg-[#FFF2EE] px-4 py-3 text-[#191817] shadow-sm ${className}`}
+    >
+      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E66B50] text-[#FAF7F1]">
+        <Megaphone className="h-4 w-4" />
+      </span>
+      <div className="min-w-0">
+        <p className="text-[10px] font-extrabold tracking-[0.12em] text-[#B64D36] uppercase">
+          Markaz Kitchen Notice
+        </p>
+        <p className="mt-0.5 text-xs font-semibold leading-relaxed text-[#24211E] sm:text-sm">
+          {text}
+        </p>
+      </div>
+    </div>
+  );
+}

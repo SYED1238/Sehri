@@ -1,0 +1,551 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Building2,
+  CalendarDays,
+  Edit3,
+  GraduationCap,
+  Mail,
+  Phone,
+  Search,
+  ShieldAlert,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { GlassModal, StatusBadge } from '../../components/GlassUI';
+import { getGregorianDateForRamadanDay } from '../../utils/dateUtils';
+import { getUserCalendarAvailability } from '../../services/dataService';
+import {
+  COMMON_COURSES,
+  formatGenderLabel,
+  formatStudentAcademicLine,
+  GENDER_OPTIONS,
+  SEMESTER_OPTIONS,
+} from '../../utils/studentUtils';
+
+export function AdminPeopleTab({
+  users,
+  hostels,
+  settings,
+  pendingDeletionCount = 0,
+  onOpenDeletionQueue,
+  onUpdateUser,
+  onDeleteUser,
+  onSetUserDayAvailability,
+}) {
+  const [search, setSearch] = useState('');
+  const [filterHostel, setFilterHostel] = useState('all');
+  const [filterRole, setFilterRole] = useState('all');
+  const [filterGender, setFilterGender] = useState('all');
+  const [filterStatus, setFilterStatus] = useState('all');
+
+  const [editingUser, setEditingUser] = useState(null);
+  const [calendarUser, setCalendarUser] = useState(null);
+
+  const hostelMap = useMemo(() => new Map(hostels.map((h) => [h.id, h])), [hostels]);
+
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return users.filter((u) => {
+      if (filterHostel !== 'all' && u.hostel_id !== filterHostel) return false;
+      if (filterRole !== 'all' && u.role !== filterRole) return false;
+      if (filterGender !== 'all' && (u.gender || '') !== filterGender) return false;
+      if (filterStatus !== 'all' && u.status !== filterStatus) return false;
+      if (q) {
+        const hName = hostelMap.get(u.hostel_id)?.name?.toLowerCase() || '';
+        const match =
+          u.full_name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.phone.toLowerCase().includes(q) ||
+          (u.college || '').toLowerCase().includes(q) ||
+          (u.course || '').toLowerCase().includes(q) ||
+          (u.semester || '').toLowerCase().includes(q) ||
+          (u.student_id || '').toLowerCase().includes(q) ||
+          (u.room_number || '').toLowerCase().includes(q) ||
+          (u.gender || '').toLowerCase().includes(q) ||
+          hName.includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [users, search, filterHostel, filterRole, filterGender, filterStatus, hostelMap]);
+
+  const handleEditSave = (e) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    onUpdateUser(editingUser.id, {
+      full_name: editingUser.full_name,
+      phone: editingUser.phone,
+      gender: editingUser.gender || '',
+      college: String(editingUser.college || '').trim(),
+      course: String(editingUser.course || '').trim(),
+      semester: String(editingUser.semester || '').trim(),
+      student_id: String(editingUser.student_id || '').trim(),
+      room_number: String(editingUser.room_number || '').trim(),
+      role: editingUser.role,
+      people_count: editingUser.role === 'guide' ? Number(editingUser.people_count) || 1 : 1,
+      hostel_id: editingUser.hostel_id || null,
+      status: editingUser.status,
+    });
+    setEditingUser(null);
+  };
+
+  const liveCalendarUser = calendarUser
+    ? users.find((u) => u.id === calendarUser.id) || calendarUser
+    : null;
+  const userAvailabilityMap = liveCalendarUser
+    ? getUserCalendarAvailability(liveCalendarUser.id)
+    : {};
+
+  return (
+    <div className="space-y-4">
+      {/* Search & Filters */}
+      <div className="glass-card rounded-[26px] p-4 sm:p-5 space-y-3">
+        <div>
+          <h2 className="font-display text-base font-extrabold text-[#191817] sm:text-lg">
+            People &amp; Availability Directory
+          </h2>
+          <p className="text-xs text-[#5C544D]">
+            Showing {filteredUsers.length} of {users.length} registered students &amp; guides
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
+          <div className="relative col-span-2 lg:col-span-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#82786F]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, course, sem, college..."
+              className="fb-input py-2.5 pl-9 text-xs font-medium"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by Hostel"
+            value={filterHostel}
+            onChange={(e) => setFilterHostel(e.target.value)}
+            className="fb-input py-2.5 text-xs font-bold"
+          >
+            <option value="all">All Hostels</option>
+            {hostels.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Role"
+            value={filterRole}
+            onChange={(e) => setFilterRole(e.target.value)}
+            className="fb-input py-2.5 text-xs font-bold"
+          >
+            <option value="all">All Roles</option>
+            <option value="student">Students</option>
+            <option value="guide">Guides</option>
+          </select>
+
+          <select
+            aria-label="Filter by Gender"
+            value={filterGender}
+            onChange={(e) => setFilterGender(e.target.value)}
+            className="fb-input py-2.5 text-xs font-bold"
+          >
+            <option value="all">All Genders</option>
+            {GENDER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Status"
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value)}
+            className="fb-input py-2.5 text-xs font-bold"
+          >
+            <option value="all">All Statuses</option>
+            <option value="approved">Approved</option>
+            <option value="pending">Pending</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Directory List */}
+      {pendingDeletionCount > 0 && onOpenDeletionQueue ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-[#DC2626]/30 bg-[#FEF2F2] px-4 py-3 text-xs text-[#7F1D1D]">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-[#DC2626]" />
+            <span className="font-bold">
+              {pendingDeletionCount} web account deletion request(s) awaiting purge review.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenDeletionQueue}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#DC2626] px-3.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#B91C1C]"
+          >
+            <Trash2 className="h-3 w-3" />
+            <span>Open Deletion Requests</span>
+          </button>
+        </div>
+      ) : null}
+
+      <div className="space-y-2.5">
+        {filteredUsers.length === 0 ? (
+          <div className="glass-card rounded-[26px] p-8 text-center text-sm font-semibold text-[#5C544D]">
+            No people match your filters.
+          </div>
+        ) : (
+          filteredUsers.map((u) => {
+            const hostel = hostelMap.get(u.hostel_id);
+            const academicSummary = [
+              formatStudentAcademicLine(u),
+              u.student_id ? `ID: ${u.student_id}` : '',
+              u.room_number || '',
+            ]
+              .filter(Boolean)
+              .join(' • ');
+
+            return (
+              <div
+                key={u.id}
+                className="glass-card flex flex-col gap-3.5 rounded-[22px] p-4 sm:p-5 md:flex-row md:items-center md:justify-between md:gap-4"
+              >
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <h3 className="font-display text-[15px] font-extrabold leading-snug text-[#191817]">
+                      {u.full_name}
+                    </h3>
+                    <StatusBadge
+                      status={u.role}
+                      label={
+                        u.role === 'guide'
+                          ? `Guide • ${u.people_count} meals`
+                          : 'Student • 1 meal'
+                      }
+                    />
+                    {u.gender ? (
+                      <span className="shrink-0 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-2.5 py-0.5 text-[10px] font-extrabold text-[#191817]">
+                        {formatGenderLabel(u.gender)}
+                      </span>
+                    ) : null}
+                    <StatusBadge status={u.status} />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-[#5C544D]">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 break-all">
+                      <Mail className="h-3.5 w-3.5 shrink-0 text-[#82786F]" />
+                      <span>{u.email}</span>
+                    </span>
+                    {u.phone ? (
+                      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums">
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#82786F]" />
+                        <span>{u.phone}</span>
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {academicSummary ? (
+                    <p className="flex items-start gap-1.5 text-xs font-medium text-[#24211E]">
+                      <GraduationCap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E66B50]" />
+                      <span className="min-w-0 break-words">{academicSummary}</span>
+                    </p>
+                  ) : null}
+
+                  <p className="flex items-start gap-1.5 text-xs font-semibold text-[#B64D36]">
+                    <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#B64D36]" />
+                    <span className="min-w-0 break-words">
+                      Hostel: {hostel ? hostel.name : 'Unassigned'}
+                    </span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border-t border-[#DFD5C5]/75 pt-3 md:shrink-0 md:border-t-0 md:pt-0">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarUser(u)}
+                    className="fb-btn-charcoal min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#F3B34F]" />
+                    <span>Availability</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUser({ ...u })}
+                    className="fb-btn-cream min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
+                  >
+                    <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteUser(u)}
+                    className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
+                    aria-label={`Remove ${u.full_name}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Edit User Modal */}
+      <GlassModal
+        open={Boolean(editingUser)}
+        onClose={() => setEditingUser(null)}
+        eyebrow="DIRECTORY EDIT"
+        title="Edit Recipient Profile"
+        subtitle={editingUser?.email}
+      >
+        {editingUser ? (
+          <form onSubmit={handleEditSave} className="space-y-3.5">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#24211E]">Full Name</label>
+              <input
+                type="text"
+                value={editingUser.full_name}
+                onChange={(e) => setEditingUser((u) => ({ ...u, full_name: e.target.value }))}
+                className="fb-input"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Phone</label>
+                <input
+                  type="text"
+                  value={editingUser.phone}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, phone: e.target.value }))}
+                  className="fb-input"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Status</label>
+                <select
+                  value={editingUser.status}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, status: e.target.value }))}
+                  className="fb-input font-semibold"
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Role</label>
+                <select
+                  value={editingUser.role}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, role: e.target.value }))}
+                  className="fb-input font-semibold"
+                >
+                  <option value="student">Student</option>
+                  <option value="guide">Guide</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">People Count</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  disabled={editingUser.role === 'student'}
+                  value={editingUser.role === 'student' ? 1 : editingUser.people_count}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, people_count: e.target.value }))}
+                  className="fb-input font-bold disabled:bg-[#EDE5D8]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Gender</label>
+                <select
+                  value={editingUser.gender || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, gender: e.target.value }))}
+                  className="fb-input font-semibold"
+                >
+                  <option value="">Not specified</option>
+                  {GENDER_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Room / Block</label>
+                <input
+                  type="text"
+                  value={editingUser.room_number || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, room_number: e.target.value }))}
+                  placeholder="e.g. Room 204"
+                  className="fb-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                College / University
+              </label>
+              <input
+                type="text"
+                value={editingUser.college || ''}
+                onChange={(e) => setEditingUser((u) => ({ ...u, college: e.target.value }))}
+                placeholder="College or institution"
+                className="fb-input"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                  Course / Branch
+                </label>
+                <input
+                  type="text"
+                  list="admin-course-options"
+                  value={editingUser.course || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, course: e.target.value }))}
+                  placeholder="e.g. B.Tech CSE"
+                  className="fb-input"
+                />
+                <datalist id="admin-course-options">
+                  {COMMON_COURSES.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                  Semester / Year
+                </label>
+                <select
+                  value={editingUser.semester || ''}
+                  onChange={(e) => setEditingUser((u) => ({ ...u, semester: e.target.value }))}
+                  className="fb-input font-semibold"
+                >
+                  <option value="">Not specified</option>
+                  {SEMESTER_OPTIONS.map((sem) => (
+                    <option key={sem} value={sem}>
+                      {sem}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#24211E]">
+                Student ID / USN / Roll No.
+              </label>
+              <input
+                type="text"
+                value={editingUser.student_id || ''}
+                onChange={(e) => setEditingUser((u) => ({ ...u, student_id: e.target.value }))}
+                placeholder="USN / Roll No."
+                className="fb-input"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#24211E]">Assigned Hostel</label>
+              <select
+                value={editingUser.hostel_id || ''}
+                onChange={(e) => setEditingUser((u) => ({ ...u, hostel_id: e.target.value }))}
+                className="fb-input font-semibold"
+              >
+                <option value="">Unassigned</option>
+                {hostels.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({h.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="fb-btn-cream text-xs"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="fb-btn-coral text-xs">
+                Save User
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </GlassModal>
+
+      {/* Admin 30-Day Availability Override Modal */}
+      <GlassModal
+        open={Boolean(liveCalendarUser)}
+        onClose={() => setCalendarUser(null)}
+        eyebrow="AVAILABILITY OVERRIDE"
+        title={liveCalendarUser ? `30-Day Calendar: ${liveCalendarUser.full_name}` : ''}
+        subtitle="Admin override: tap any Ramadan day (1–30) to toggle ON or OFF."
+        maxWidth="max-w-2xl"
+      >
+        {liveCalendarUser ? (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#5C544D]">
+              <Users className="h-4 w-4 text-[#E66B50]" />
+              <span>
+                {liveCalendarUser.role === 'guide'
+                  ? `Guide managing ${liveCalendarUser.people_count} meals`
+                  : 'Individual Student (1 meal)'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+              {Array.from({ length: 30 }, (_, i) => i + 1).map((day) => {
+                const isOn = userAvailabilityMap[day] !== false;
+                const dInfo = getGregorianDateForRamadanDay(settings.ramadan_start_date, day);
+                const isToday = day === Number(settings.current_ramadan_day);
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => onSetUserDayAvailability(liveCalendarUser, day, !isOn)}
+                    className={`cursor-pointer rounded-[16px] border p-2.5 text-left transition ${
+                      isOn
+                        ? 'border-[#DFD5C5] bg-[#FFFFFF] text-[#191817] hover:border-[#E66B50]'
+                        : 'border-[#DFD5C5] bg-[#EDE5D8]/75 text-[#82786F] hover:bg-[#E5DAC8]'
+                    } ${isToday ? 'ring-2 ring-[#E66B50]' : ''}`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-display text-[11px] font-extrabold">Day {day}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${
+                          isOn ? 'bg-[#191817] text-[#FAF7F1]' : 'bg-[#DFD5C5] text-[#5C544D]'
+                        }`}
+                      >
+                        {isOn ? 'ON' : 'OFF'}
+                      </span>
+                    </div>
+                    <span className="block text-[10px] text-[#82786F]">{dInfo.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+      </GlassModal>
+    </div>
+  );
+}

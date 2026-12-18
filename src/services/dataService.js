@@ -1,0 +1,2558 @@
+import { createInitialSeedData } from '../data/seedData.js';
+import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
+
+const STORAGE_KEY = 'markaz_sehri_db_v1';
+const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
+const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
+const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
+const DATA_EVENT = 'markaz:data-changed';
+const CHANNEL_NAME = 'markaz_sehri_sync';
+const RIDER_SYNC_CHANNEL_NAME = 'markaz-rider-sync';
+
+const PUBLIC_HOSTEL_COLUMNS =
+  'id,name,address,landmark,parent_hostel_id,lat,lng,status,notes';
+const ADMIN_HOSTEL_COLUMNS =
+  'id,name,address,landmark,pickup_phone,pickup_phone_2,parent_hostel_id,lat,lng,status,submitted_by_user_id,notes,created_at';
+const USER_COLUMNS =
+  'id,email,full_name,phone,gender,college,course,semester,student_id,room_number,role,hostel_id,people_count,status,created_at';
+const OVERRIDE_COLUMNS = 'id,user_id,ramadan_day,is_available,requested_count';
+const DISPATCH_COLUMNS = 'id,ramadan_day,hostel_id,status,marked_ready_at,meal_count_snapshot';
+const ADMIN_SETTINGS_COLUMNS =
+  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,buffer_percentage,rider_pin,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
+const DELETION_REQUEST_COLUMNS =
+  'id,email,phone,status,requested_at,processed_at,processed_by,purged_user_found';
+
+const STALE_SYNC_MS = 30_000;
+const HOSTELS_CACHE_TTL_MS = 5 * 60_000;
+const REALTIME_DEBOUNCE_MS = 600;
+
+const listeners = new Set();
+let broadcastChannel = null;
+let realtimeChannel = null;
+let riderBroadcastChannel = null;
+let realtimeScopeKey = '';
+let realtimeDebounceTimer = null;
+let pendingRealtimeScopes = new Set();
+
+let initPromise = null;
+let inFlightRefreshPromise = null;
+let pendingRefreshArgs = null;
+let googleCheckPromise = null;
+let authBootstrapActive = false;
+
+let linkedAuthUserId = null;
+let lastSyncedAt = 0;
+let hostelsLastSyncedAt = 0;
+let visibilityListenerAttached = false;
+
+// Runtime Supabase status & in-memory reactive cache
+let backendState = {
+  mode: isSupabaseConfigured() ? 'checking' : 'local_fallback', // 'checking' | 'supabase' | 'local_fallback'
+  schemaReady: false,
+  googleOAuthEnabled: null,
+  lastError: null,
+  hydrating: false,
+};
+
+let remoteCache = {
+  hostels: [],
+  users: [],
+  availability_overrides: [],
+  daily_dispatches: [],
+  deletion_requests: [],
+  app_settings: createInitialSeedData().app_settings,
+  riderSnapshot: {
+    currentRamadanDay: 14,
+    ramadanStartDate: '2026-12-04',
+    readyItems: [],
+    totalPackagesReady: 0,
+    completedCount: 0,
+    totalApprovedHostels: 0,
+  },
+  isAdminVerified: false,
+  currentAuthUserId: null,
+  currentAuthEmail: null,
+};
+
+if (typeof window !== 'undefined') {
+  if ('BroadcastChannel' in window) {
+    broadcastChannel = new BroadcastChannel(CHANNEL_NAME);
+    broadcastChannel.onmessage = (event) => {
+      if (event?.data?.type === 'rider_sync' && getStoredRiderSessionPin()) {
+        scheduleRealtimeSync('rider');
+        return;
+      }
+      if (event?.data?.type === 'settings_sync' && isUsingLiveSupabase()) {
+        scheduleRealtimeSync(getStoredRiderSessionPin() ? 'rider' : 'settings');
+        return;
+      }
+      notifyListenersOnly();
+    };
+  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === STORAGE_KEY) notifyListenersOnly();
+  });
+  window.addEventListener(DATA_EVENT, () => notifyListenersOnly());
+}
+
+function notifyListenersOnly() {
+  listeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore unmounted subscriber
+    }
+  });
+}
+
+function emitDataChange(crossTabType = 'sync') {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DATA_EVENT));
+    if (broadcastChannel) {
+      try {
+        broadcastChannel.postMessage({ type: crossTabType, ts: Date.now() });
+      } catch {
+        // ignore closed channel
+      }
+    }
+  } else {
+    notifyListenersOnly();
+  }
+}
+
+function generateId(prefix) {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function isMissingColumnError(error, columnName) {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '');
+  return (
+    (code === '42703' || code === 'PGRST204' || msg.includes('schema cache')) &&
+    (!columnName || msg.includes(columnName.toLowerCase()))
+  );
+}
+
+function isMissingFunctionError(error, fnName) {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '');
+  return (
+    (code === 'PGRST202' || code === '42883' || msg.includes('could not find the function') || msg.includes('schema cache')) &&
+    (!fnName || msg.includes(fnName.toLowerCase()))
+  );
+}
+
+function isMissingRelationError(error, tableName) {
+  const msg = String(error?.message || '').toLowerCase();
+  const code = String(error?.code || '');
+  return (
+    (code === '42P01' || code === 'PGRST205' || msg.includes('could not find the table') || msg.includes('does not exist')) &&
+    (!tableName || msg.includes(tableName.toLowerCase()))
+  );
+}
+
+function readFallbackDeletionRequests() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(FALLBACK_DELETION_REQUESTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFallbackDeletionRequests(items) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FALLBACK_DELETION_REQUESTS_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+const STUDENT_DETAIL_FIELDS = [
+  'gender',
+  'college',
+  'course',
+  'semester',
+  'student_id',
+  'room_number',
+];
+
+function omitStudentDetailFields(obj) {
+  const next = { ...obj };
+  STUDENT_DETAIL_FIELDS.forEach((field) => {
+    delete next[field];
+  });
+  return next;
+}
+
+// LocalStorage fallback helpers
+function readLocalDb() {
+  if (typeof window === 'undefined') return createInitialSeedData();
+  const raw = window.localStorage.getItem(STORAGE_KEY);
+  if (!raw) {
+    const seed = createInitialSeedData();
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+    return seed;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.hostels) || !Array.isArray(parsed.users) || !parsed.app_settings) {
+      throw new Error('Invalid DB shape');
+    }
+    // Backfill pickup_phone / pickup_phone_2 / parent_hostel_id on existing cached localStorage hostels
+    const seedData = createInitialSeedData();
+    const seedById = new Map(seedData.hostels.map((h) => [h.id, h]));
+    const seedUserById = new Map(seedData.users.map((u) => [u.id, u]));
+    let migrated = false;
+    parsed.hostels = parsed.hostels.map((h) => {
+      if (h.pickup_phone === undefined || h.parent_hostel_id === undefined) {
+        const seedMatch = seedById.get(h.id);
+        migrated = true;
+        return {
+          ...h,
+          pickup_phone: h.pickup_phone ?? seedMatch?.pickup_phone ?? '',
+          pickup_phone_2: h.pickup_phone_2 ?? seedMatch?.pickup_phone_2 ?? '',
+          parent_hostel_id: h.parent_hostel_id ?? seedMatch?.parent_hostel_id ?? null,
+        };
+      }
+      return h;
+    });
+    parsed.users = parsed.users.map((u) => {
+      if (u.gender === undefined || u.course === undefined) {
+        const seedMatch = seedUserById.get(u.id);
+        migrated = true;
+        return {
+          ...u,
+          gender: u.gender ?? seedMatch?.gender ?? '',
+          college: u.college ?? seedMatch?.college ?? '',
+          course: u.course ?? seedMatch?.course ?? '',
+          semester: u.semester ?? seedMatch?.semester ?? '',
+          student_id: u.student_id ?? seedMatch?.student_id ?? '',
+          room_number: u.room_number ?? seedMatch?.room_number ?? '',
+        };
+      }
+      return u;
+    });
+    const existingAdmins = Array.isArray(parsed.app_settings.authorized_admin_emails)
+      ? parsed.app_settings.authorized_admin_emails
+      : [];
+    if (
+      !parsed.app_settings._admin_12328_added &&
+      !existingAdmins.some((e) => String(e).toLowerCase() === 'syedhamza12328@gmail.com')
+    ) {
+      parsed.app_settings = {
+        ...parsed.app_settings,
+        authorized_admin_emails: [...existingAdmins, 'syedhamza12328@gmail.com'],
+        _admin_12328_added: true,
+      };
+      migrated = true;
+    }
+    if (
+      parsed.app_settings.enable_android_browser_gate === undefined ||
+      parsed.app_settings.play_store_url === undefined
+    ) {
+      parsed.app_settings = {
+        ...parsed.app_settings,
+        enable_android_browser_gate: Boolean(parsed.app_settings.enable_android_browser_gate),
+        play_store_url: parsed.app_settings.play_store_url || DEFAULT_PLAY_STORE_URL,
+      };
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.deletion_requests)) {
+      parsed.deletion_requests = [];
+      migrated = true;
+    }
+    if (migrated) {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+    }
+    return parsed;
+  } catch {
+    const seed = createInitialSeedData();
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
+    return seed;
+  }
+}
+
+function writeLocalDb(nextDb) {
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextDb));
+  }
+  emitDataChange();
+  return nextDb;
+}
+
+function getActiveDb() {
+  if (backendState.mode === 'supabase' && backendState.schemaReady) {
+    return remoteCache;
+  }
+  return readLocalDb();
+}
+
+export function isUsingLiveSupabase() {
+  return backendState.mode === 'supabase' && backendState.schemaReady;
+}
+
+export function getBackendStatus() {
+  return { ...backendState, configured: isSupabaseConfigured() };
+}
+
+export function getStoredRiderSessionPin() {
+  if (typeof window === 'undefined') return '';
+  return window.sessionStorage.getItem(RIDER_PIN_STORAGE_KEY) || '';
+}
+
+export function setStoredRiderSessionPin(pin) {
+  if (typeof window === 'undefined') return;
+  if (pin) {
+    window.sessionStorage.setItem(RIDER_PIN_STORAGE_KEY, String(pin));
+  } else {
+    window.sessionStorage.removeItem(RIDER_PIN_STORAGE_KEY);
+  }
+  if (backendState.schemaReady) {
+    syncRealtimeSubscriptions();
+  }
+}
+
+export function markAuthBootstrapActive() {
+  authBootstrapActive = true;
+}
+
+export function getLastSyncedAt() {
+  return lastSyncedAt;
+}
+
+// ============================================================================
+// SUPABASE HYDRATION & SCOPED REALTIME SYNC
+// ============================================================================
+
+function applyPublicConfigToSettings(prevSettings, publicCfg = {}) {
+  return {
+    ...prevSettings,
+    ramadan_start_date: publicCfg.ramadan_start_date || '2026-12-04',
+    current_ramadan_day: Number(publicCfg.current_ramadan_day) || 14,
+    daily_cutoff_time: publicCfg.daily_cutoff_time || '21:00',
+    buffer_percentage: Number(publicCfg.buffer_percentage ?? 5),
+    announcement: publicCfg.announcement || '',
+    enable_android_browser_gate: Boolean(publicCfg.enable_android_browser_gate),
+    play_store_url: publicCfg.play_store_url || DEFAULT_PLAY_STORE_URL,
+  };
+}
+
+function applyRiderPayload(prevCache, rd) {
+  if (!rd) return prevCache;
+  const readyItems = Array.isArray(rd.readyItems) ? rd.readyItems : [];
+  const nextSettings =
+    rd.announcement !== undefined
+      ? { ...prevCache.app_settings, announcement: rd.announcement || '' }
+      : prevCache.app_settings;
+  return {
+    ...prevCache,
+    app_settings: nextSettings,
+    riderSnapshot: {
+      currentRamadanDay: Number(rd.currentRamadanDay) || nextSettings.current_ramadan_day,
+      ramadanStartDate: rd.ramadanStartDate || nextSettings.ramadan_start_date,
+      readyItems,
+      totalPackagesReady: readyItems.reduce((sum, i) => sum + (Number(i.packagesCount) || 0), 0),
+      completedCount: Number(rd.completedCount) || 0,
+      totalApprovedHostels: Number(rd.totalApprovedHostels) || 0,
+    },
+  };
+}
+
+async function checkGoogleProviderSetting() {
+  if (backendState.googleOAuthEnabled !== null) return backendState.googleOAuthEnabled;
+  if (googleCheckPromise) return googleCheckPromise;
+  const { url, publishableKey, configured } = getSupabaseConfig();
+  if (!configured || typeof fetch === 'undefined') return null;
+
+  googleCheckPromise = fetch(`${url}/auth/v1/settings`, {
+    headers: { apikey: publishableKey },
+  })
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const json = await res.json();
+      return Boolean(json?.external?.google);
+    })
+    .catch(() => null)
+    .finally(() => {
+      googleCheckPromise = null;
+    });
+
+  return googleCheckPromise;
+}
+
+async function broadcastSyncSignal(eventName) {
+  if (!supabase || !isUsingLiveSupabase()) return;
+  try {
+    const ch = riderBroadcastChannel || supabase.channel(RIDER_SYNC_CHANNEL_NAME);
+    const payload = { ts: Date.now() };
+    if (ch.state === 'joined') {
+      await ch.send({ type: 'broadcast', event: eventName, payload });
+    } else if (typeof ch.httpSend === 'function') {
+      await ch.httpSend(eventName, payload);
+      if (!riderBroadcastChannel) {
+        void supabase.removeChannel(ch);
+      }
+    }
+  } catch {
+    // non-fatal; postgres_changes + visibility sync remain active
+  }
+}
+
+export function teardownRealtimeSubscriptions() {
+  if (realtimeDebounceTimer) {
+    clearTimeout(realtimeDebounceTimer);
+    realtimeDebounceTimer = null;
+  }
+  pendingRealtimeScopes.clear();
+  realtimeScopeKey = '';
+  if (supabase && realtimeChannel) {
+    const ch = realtimeChannel;
+    realtimeChannel = null;
+    void supabase.removeChannel(ch);
+  }
+  if (supabase && riderBroadcastChannel) {
+    const ch = riderBroadcastChannel;
+    riderBroadcastChannel = null;
+    void supabase.removeChannel(ch);
+  }
+}
+
+function scheduleRealtimeSync(scope) {
+  if (!supabase || !backendState.schemaReady) return;
+  pendingRealtimeScopes.add(scope);
+
+  // Do not run background network refetches while tab is hidden; flush once on return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    return;
+  }
+
+  if (realtimeDebounceTimer) {
+    clearTimeout(realtimeDebounceTimer);
+  }
+  realtimeDebounceTimer = setTimeout(() => {
+    realtimeDebounceTimer = null;
+    void flushScopedRealtimeSync();
+  }, REALTIME_DEBOUNCE_MS);
+}
+
+async function flushScopedRealtimeSync() {
+  if (!supabase || !backendState.schemaReady) return;
+  if (pendingRealtimeScopes.size === 0) return;
+
+  const scopes = new Set(pendingRealtimeScopes);
+  pendingRealtimeScopes.clear();
+
+  try {
+    let nextCache = { ...remoteCache };
+    let changed = false;
+
+    const activeRiderPin = getStoredRiderSessionPin();
+    if (scopes.has('rider') && activeRiderPin) {
+      const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
+      if (!riderRes.error && riderRes.data) {
+        nextCache = applyRiderPayload(nextCache, riderRes.data);
+        changed = true;
+      } else if (riderRes.error) {
+        setStoredRiderSessionPin('');
+      }
+    }
+
+    if (scopes.has('settings')) {
+      if (nextCache.isAdminVerified) {
+        const settingsRes = await supabase
+          .from('app_settings')
+          .select(ADMIN_SETTINGS_COLUMNS)
+          .eq('id', 1)
+          .maybeSingle();
+        if (!settingsRes.error && settingsRes.data) {
+          nextCache.app_settings = {
+            enable_android_browser_gate: false,
+            play_store_url: DEFAULT_PLAY_STORE_URL,
+            ...settingsRes.data,
+          };
+          changed = true;
+        }
+      } else {
+        const configRes = await supabase.rpc('get_public_app_config');
+        if (!configRes.error && configRes.data) {
+          nextCache.app_settings = applyPublicConfigToSettings(nextCache.app_settings, configRes.data);
+          changed = true;
+          const linkedUser = nextCache.users[0];
+          if (linkedUser?.status === 'approved' && linkedUser?.hostel_id) {
+            scopes.add('dispatches');
+          }
+        }
+      }
+    }
+
+    if (scopes.has('hostels')) {
+      const hostelCols = nextCache.isAdminVerified ? ADMIN_HOSTEL_COLUMNS : PUBLIC_HOSTEL_COLUMNS;
+      const hostelsRes = await supabase
+        .from('hostels')
+        .select(hostelCols)
+        .order('created_at', { ascending: true })
+        .limit(500);
+      if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
+        nextCache.hostels = hostelsRes.data;
+        hostelsLastSyncedAt = Date.now();
+        changed = true;
+      }
+    }
+
+    if (scopes.has('dispatches')) {
+      if (nextCache.isAdminVerified) {
+        const dispRes = await supabase
+          .from('daily_dispatches')
+          .select(DISPATCH_COLUMNS)
+          .limit(1000);
+        if (!dispRes.error && Array.isArray(dispRes.data)) {
+          nextCache.daily_dispatches = dispRes.data;
+          changed = true;
+        }
+      } else {
+        const linkedUser = nextCache.users[0];
+        if (linkedUser?.status === 'approved' && linkedUser?.hostel_id) {
+          const dispRes = await supabase
+            .from('daily_dispatches')
+            .select(DISPATCH_COLUMNS)
+            .eq('hostel_id', linkedUser.hostel_id)
+            .eq('ramadan_day', Number(nextCache.app_settings.current_ramadan_day) || 14)
+            .limit(1);
+          if (!dispRes.error && Array.isArray(dispRes.data)) {
+            nextCache.daily_dispatches = dispRes.data;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      remoteCache = nextCache;
+      lastSyncedAt = Date.now();
+      emitDataChange();
+    }
+  } catch {
+    // ignore transient network errors during background sync
+  }
+}
+
+function syncRealtimeSubscriptions() {
+  if (!supabase || !backendState.schemaReady) return;
+
+  const hasRider = Boolean(getStoredRiderSessionPin());
+  const authUid = remoteCache.currentAuthUserId || '';
+  const isAdmin = Boolean(remoteCache.isAdminVerified);
+  const myUser = !isAdmin && authUid ? remoteCache.users[0] || null : null;
+  const recipientHostelId = myUser?.status === 'approved' ? myUser.hostel_id || '' : '';
+
+  // Do not hold open Realtime WebSockets for anonymous logged-out landing page visitors
+  if (!authUid && !hasRider) {
+    teardownRealtimeSubscriptions();
+    return;
+  }
+
+  const nextScopeKey = JSON.stringify({ authUid, isAdmin, recipientHostelId, hasRider });
+  if (realtimeScopeKey === nextScopeKey && (realtimeChannel || riderBroadcastChannel)) {
+    return;
+  }
+
+  teardownRealtimeSubscriptions();
+  realtimeScopeKey = nextScopeKey;
+
+  if (isAdmin) {
+    realtimeChannel = supabase
+      .channel('markaz-sehri-realtime-admin')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_dispatches' }, () => {
+        scheduleRealtimeSync('dispatches');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hostels' }, () => {
+        scheduleRealtimeSync('hostels');
+      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_settings', filter: 'id=eq.1' },
+        () => {
+          scheduleRealtimeSync('settings');
+        }
+      )
+      .subscribe();
+  } else if (hasRider) {
+    realtimeChannel = supabase
+      .channel('markaz-sehri-realtime-rider')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_dispatches' }, () => {
+        scheduleRealtimeSync('rider');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hostels' }, () => {
+        scheduleRealtimeSync('rider');
+      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_settings', filter: 'id=eq.1' },
+        () => {
+          scheduleRealtimeSync('rider');
+        }
+      )
+      .subscribe();
+  } else if (recipientHostelId) {
+    realtimeChannel = supabase
+      .channel(`markaz-sehri-realtime-hostel-${recipientHostelId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'daily_dispatches',
+          filter: `hostel_id=eq.${recipientHostelId}`,
+        },
+        () => {
+          scheduleRealtimeSync('dispatches');
+        }
+      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hostels' }, () => {
+        scheduleRealtimeSync('hostels');
+      })
+      .subscribe();
+  }
+
+  // Broadcast channel ensures instant Admin "Mark Ready" -> PIN-only Rider Portal sync across devices
+  if (isAdmin || hasRider || authUid) {
+    const bCh = supabase.channel(RIDER_SYNC_CHANNEL_NAME);
+    if (hasRider) {
+      bCh.on('broadcast', { event: 'rider_sync' }, () => {
+        scheduleRealtimeSync('rider');
+      });
+    }
+    if (hasRider || (authUid && !isAdmin)) {
+      bCh.on('broadcast', { event: 'settings_sync' }, () => {
+        scheduleRealtimeSync(hasRider ? 'rider' : 'settings');
+      });
+    }
+    riderBroadcastChannel = bCh.subscribe();
+  }
+}
+
+function ensureVisibilityListener() {
+  if (visibilityListenerAttached || typeof document === 'undefined' || !isSupabaseConfigured()) {
+    return;
+  }
+  visibilityListenerAttached = true;
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (realtimeDebounceTimer) {
+        clearTimeout(realtimeDebounceTimer);
+        realtimeDebounceTimer = null;
+      }
+      return;
+    }
+
+    if (document.visibilityState !== 'visible' || !backendState.schemaReady) return;
+
+    const hasActiveUser = Boolean(remoteCache.currentAuthUserId);
+    const hasRider = Boolean(getStoredRiderSessionPin());
+    const staleMs = Date.now() - lastSyncedAt;
+
+    if (staleMs > STALE_SYNC_MS && (hasActiveUser || hasRider)) {
+      pendingRealtimeScopes.clear();
+      if (hasActiveUser) {
+        void refreshSupabaseData();
+      } else if (hasRider) {
+        void fetchRiderReadyDispatchesRemote(getStoredRiderSessionPin());
+      }
+      return;
+    }
+
+    if (pendingRealtimeScopes.size > 0) {
+      void flushScopedRealtimeSync();
+    }
+  });
+}
+
+async function runRefreshSupabaseData({ authSession = undefined, force = false } = {}) {
+  if (!supabase) {
+    backendState = { ...backendState, mode: 'local_fallback', schemaReady: false };
+    emitDataChange();
+    return;
+  }
+
+  ensureVisibilityListener();
+  backendState = { ...backendState, hydrating: true };
+  notifyListenersOnly();
+
+  try {
+    const [googleEnabled, configRes] = await Promise.all([
+      checkGoogleProviderSetting(),
+      supabase.rpc('get_public_app_config'),
+    ]);
+
+    if (configRes.error) {
+      backendState = {
+        mode: 'local_fallback',
+        schemaReady: false,
+        googleOAuthEnabled: googleEnabled,
+        lastError: configRes.error.message,
+        hydrating: false,
+      };
+      emitDataChange();
+      return;
+    }
+
+    const publicCfg = configRes.data || {};
+    let session = authSession;
+    if (session === undefined) {
+      const { data } = await supabase.auth.getSession();
+      session = data?.session || null;
+    }
+
+    const nextCache = {
+      ...remoteCache,
+      app_settings: applyPublicConfigToSettings(remoteCache.app_settings, publicCfg),
+      currentAuthUserId: session?.user?.id || null,
+      currentAuthEmail: session?.user?.email?.toLowerCase() || null,
+      isAdminVerified: false,
+    };
+
+    let isAdmin = false;
+    let linkedUser = null;
+
+    if (session?.user) {
+      if (linkedAuthUserId !== session.user.id) {
+        const linkRes = await supabase.rpc('link_authenticated_user');
+        if (!linkRes.error) {
+          linkedAuthUserId = session.user.id;
+        }
+        isAdmin = Boolean(linkRes.data?.is_admin);
+        linkedUser = linkRes.data?.user || null;
+      } else {
+        isAdmin = Boolean(remoteCache.isAdminVerified);
+        if (!isAdmin) {
+          const userRes = await supabase
+            .from('users')
+            .select(USER_COLUMNS)
+            .eq('auth_user_id', session.user.id)
+            .maybeSingle();
+          if (!userRes.error) {
+            linkedUser = userRes.data || null;
+          } else {
+            linkedUser = remoteCache.users[0] || null;
+          }
+        }
+      }
+      nextCache.isAdminVerified = isAdmin;
+    } else {
+      linkedAuthUserId = null;
+    }
+
+    const shouldRefreshHostels =
+      force ||
+      hostelsLastSyncedAt === 0 ||
+      Date.now() - hostelsLastSyncedAt > HOSTELS_CACHE_TTL_MS ||
+      remoteCache.isAdminVerified !== isAdmin ||
+      linkedUser?.status === 'pending' ||
+      remoteCache.hostels.some((h) => h.id === linkedUser?.hostel_id && h.status === 'pending');
+
+    if (shouldRefreshHostels) {
+      const hostelsRes = await supabase
+        .from('hostels')
+        .select(isAdmin ? ADMIN_HOSTEL_COLUMNS : PUBLIC_HOSTEL_COLUMNS)
+        .order('created_at', { ascending: true })
+        .limit(500);
+      if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
+        nextCache.hostels = hostelsRes.data;
+        hostelsLastSyncedAt = Date.now();
+      }
+    }
+
+    if (session?.user) {
+      if (isAdmin) {
+        const [usersRes, ovrRes, dispRes, settingsRes, delRes] = await Promise.all([
+          supabase
+            .from('users')
+            .select(USER_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(2000),
+          supabase.from('availability_overrides').select(OVERRIDE_COLUMNS).limit(10000),
+          supabase.from('daily_dispatches').select(DISPATCH_COLUMNS).limit(1000),
+          supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
+          supabase
+            .from('deletion_requests')
+            .select(DELETION_REQUEST_COLUMNS)
+            .order('requested_at', { ascending: false })
+            .limit(500),
+        ]);
+        if (!usersRes.error && Array.isArray(usersRes.data)) nextCache.users = usersRes.data;
+        if (!ovrRes.error && Array.isArray(ovrRes.data)) {
+          nextCache.availability_overrides = ovrRes.data;
+        }
+        if (!dispRes.error && Array.isArray(dispRes.data)) {
+          nextCache.daily_dispatches = dispRes.data;
+        }
+        if (!settingsRes.error && settingsRes.data) {
+          nextCache.app_settings = {
+            enable_android_browser_gate: false,
+            play_store_url: DEFAULT_PLAY_STORE_URL,
+            ...settingsRes.data,
+          };
+        }
+        if (!delRes.error && Array.isArray(delRes.data)) {
+          nextCache.deletion_requests = delRes.data;
+        } else {
+          nextCache.deletion_requests = readFallbackDeletionRequests();
+        }
+      } else {
+        nextCache.users = linkedUser ? [linkedUser] : [];
+        nextCache.deletion_requests = [];
+
+        if (linkedUser && linkedUser.status === 'approved') {
+          const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
+          const [ovrRes, dispRes] = await Promise.all([
+            supabase
+              .from('availability_overrides')
+              .select(OVERRIDE_COLUMNS)
+              .eq('user_id', linkedUser.id)
+              .limit(30),
+            linkedUser.hostel_id
+              ? supabase
+                  .from('daily_dispatches')
+                  .select(DISPATCH_COLUMNS)
+                  .eq('hostel_id', linkedUser.hostel_id)
+                  .eq('ramadan_day', currentDay)
+                  .limit(1)
+              : Promise.resolve({ data: [], error: null }),
+          ]);
+          if (!ovrRes.error && Array.isArray(ovrRes.data)) {
+            nextCache.availability_overrides = ovrRes.data;
+          }
+          if (!dispRes.error && Array.isArray(dispRes.data)) {
+            nextCache.daily_dispatches = dispRes.data;
+          }
+        } else {
+          nextCache.availability_overrides = [];
+          nextCache.daily_dispatches = [];
+        }
+      }
+    } else {
+      nextCache.users = [];
+      nextCache.availability_overrides = [];
+      nextCache.daily_dispatches = [];
+      nextCache.deletion_requests = [];
+    }
+
+    const activeRiderPin = getStoredRiderSessionPin();
+    if (activeRiderPin) {
+      const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
+      if (!riderRes.error && riderRes.data) {
+        Object.assign(nextCache, applyRiderPayload(nextCache, riderRes.data));
+      } else {
+        setStoredRiderSessionPin('');
+      }
+    }
+
+    remoteCache = nextCache;
+    lastSyncedAt = Date.now();
+    backendState = {
+      mode: 'supabase',
+      schemaReady: true,
+      googleOAuthEnabled: googleEnabled,
+      lastError: null,
+      hydrating: false,
+    };
+    syncRealtimeSubscriptions();
+    emitDataChange();
+  } catch (err) {
+    backendState = {
+      mode: 'local_fallback',
+      schemaReady: false,
+      googleOAuthEnabled: backendState.googleOAuthEnabled,
+      lastError: err?.message || 'Unable to reach Supabase',
+      hydrating: false,
+    };
+    emitDataChange();
+  }
+}
+
+export function refreshSupabaseData({ authSession = undefined, force = false } = {}) {
+  if (inFlightRefreshPromise) {
+    if (authSession !== undefined || force) {
+      pendingRefreshArgs = {
+        authSession: authSession !== undefined ? authSession : pendingRefreshArgs?.authSession,
+        force: Boolean(force || pendingRefreshArgs?.force),
+      };
+    }
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = runRefreshSupabaseData({ authSession, force }).finally(() => {
+    inFlightRefreshPromise = null;
+    if (pendingRefreshArgs) {
+      const nextArgs = pendingRefreshArgs;
+      pendingRefreshArgs = null;
+      void refreshSupabaseData(nextArgs);
+    }
+  });
+
+  return inFlightRefreshPromise;
+}
+
+export async function manualRefreshData() {
+  if (isSupabaseConfigured() && supabase) {
+    await refreshSupabaseData({ force: true });
+    return { live: isUsingLiveSupabase(), syncedAt: lastSyncedAt };
+  }
+  emitDataChange();
+  return { live: false, syncedAt: Date.now() };
+}
+
+export function initDataService() {
+  ensureVisibilityListener();
+  if (!initPromise && !authBootstrapActive && isSupabaseConfigured() && typeof window !== 'undefined') {
+    initPromise = refreshSupabaseData();
+  }
+  return initPromise || inFlightRefreshPromise || Promise.resolve();
+}
+
+export function subscribeToDataChanges(callback) {
+  listeners.add(callback);
+  return () => {
+    listeners.delete(callback);
+  };
+}
+
+export function getDatabaseSnapshot() {
+  return getActiveDb();
+}
+
+export function isAdminVerifiedInSupabase() {
+  return isUsingLiveSupabase() && remoteCache.isAdminVerified;
+}
+
+export async function resetDemoData() {
+  if (isUsingLiveSupabase()) {
+    throw new Error('Demo reset is disabled while connected to live Supabase Postgres.');
+  }
+  const seed = createInitialSeedData();
+  writeLocalDb(seed);
+  return seed;
+}
+
+// ============================================================================
+// APP SETTINGS
+// ============================================================================
+
+export function getSettings() {
+  return getActiveDb().app_settings;
+}
+
+export async function updateSettings(partial) {
+  const cleaned = { ...partial };
+  if (cleaned.current_ramadan_day !== undefined) {
+    cleaned.current_ramadan_day = Math.min(30, Math.max(1, Number(cleaned.current_ramadan_day) || 1));
+  }
+  if (cleaned.buffer_percentage !== undefined) {
+    cleaned.buffer_percentage = Math.min(100, Math.max(0, Number(cleaned.buffer_percentage) || 0));
+  }
+  if (Array.isArray(cleaned.authorized_admin_emails)) {
+    cleaned.authorized_admin_emails = Array.from(
+      new Set(
+        cleaned.authorized_admin_emails
+          .map((e) => String(e).trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+  }
+
+  if (cleaned.announcement !== undefined) {
+    cleaned.announcement = String(cleaned.announcement || '').trim();
+  }
+  if (cleaned.enable_android_browser_gate !== undefined) {
+    cleaned.enable_android_browser_gate = Boolean(cleaned.enable_android_browser_gate);
+  }
+  if (cleaned.play_store_url !== undefined) {
+    cleaned.play_store_url = String(cleaned.play_store_url || '').trim() || DEFAULT_PLAY_STORE_URL;
+  }
+
+  if (isUsingLiveSupabase()) {
+    const optionalCols = ['announcement', 'enable_android_browser_gate', 'play_store_url'];
+    let payload = { ...cleaned };
+    let { data, error } = await supabase
+      .from('app_settings')
+      .update(payload)
+      .eq('id', 1)
+      .select(ADMIN_SETTINGS_COLUMNS)
+      .single();
+
+    for (const col of optionalCols) {
+      if (error && isMissingColumnError(error, col) && col in payload) {
+        const { [col]: _omitted, ...rest } = payload;
+        payload = rest;
+        const retry = await supabase
+          .from('app_settings')
+          .update(payload)
+          .eq('id', 1)
+          .select(ADMIN_SETTINGS_COLUMNS)
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+    }
+
+    if (error) throw error;
+    remoteCache = {
+      ...remoteCache,
+      app_settings: {
+        enable_android_browser_gate: false,
+        play_store_url: DEFAULT_PLAY_STORE_URL,
+        ...data,
+      },
+    };
+    const affectsRider =
+      'rider_pin' in cleaned ||
+      'current_ramadan_day' in cleaned ||
+      'announcement' in cleaned ||
+      'ramadan_start_date' in cleaned;
+    emitDataChange(affectsRider ? 'rider_sync' : 'settings_sync');
+    void broadcastSyncSignal('settings_sync');
+    if (affectsRider) {
+      void broadcastSyncSignal('rider_sync');
+    }
+    return remoteCache.app_settings;
+  }
+
+  const db = readLocalDb();
+  const nextSettings = { ...db.app_settings, ...cleaned };
+  writeLocalDb({ ...db, app_settings: nextSettings });
+  return nextSettings;
+}
+
+// ============================================================================
+// HOSTELS
+// ============================================================================
+
+export function getHostels({ status } = {}) {
+  const { hostels } = getActiveDb();
+  if (status) return hostels.filter((h) => h.status === status);
+  return hostels;
+}
+
+export function getHostelById(id) {
+  if (!id) return null;
+  return getActiveDb().hostels.find((h) => h.id === id) || null;
+}
+
+export async function createHostel({
+  name,
+  address,
+  landmark,
+  pickup_phone = '',
+  pickup_phone_2 = '',
+  parent_hostel_id = null,
+  lat,
+  lng,
+  status = 'approved',
+  submitted_by_user_id = null,
+  notes = '',
+}) {
+  const payload = {
+    name: String(name || '').trim(),
+    address: String(address || '').trim(),
+    landmark: String(landmark || '').trim(),
+    pickup_phone: String(pickup_phone || '').trim(),
+    pickup_phone_2: String(pickup_phone_2 || '').trim(),
+    parent_hostel_id: parent_hostel_id || null,
+    lat: Number(lat),
+    lng: Number(lng),
+    status,
+    submitted_by_user_id,
+    notes: String(notes || '').trim(),
+  };
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase
+      .from('hostels')
+      .insert(payload)
+      .select(ADMIN_HOSTEL_COLUMNS)
+      .single();
+    if (error) throw error;
+    remoteCache = { ...remoteCache, hostels: [...remoteCache.hostels, data] };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const newHostel = {
+    id: generateId('hostel'),
+    ...payload,
+    created_at: new Date().toISOString(),
+  };
+  writeLocalDb({ ...db, hostels: [...db.hostels, newHostel] });
+  return newHostel;
+}
+
+export async function updateHostel(id, updates) {
+  const cleaned = {
+    ...updates,
+    ...(updates.lat !== undefined ? { lat: Number(updates.lat) } : {}),
+    ...(updates.lng !== undefined ? { lng: Number(updates.lng) } : {}),
+  };
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase
+      .from('hostels')
+      .update(cleaned)
+      .eq('id', id)
+      .select(ADMIN_HOSTEL_COLUMNS)
+      .single();
+    if (error) throw error;
+    remoteCache = {
+      ...remoteCache,
+      hostels: remoteCache.hostels.map((h) => (h.id === id ? data : h)),
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  let updated = null;
+  const nextHostels = db.hostels.map((h) => {
+    if (h.id !== id) return h;
+    updated = { ...h, ...cleaned };
+    return updated;
+  });
+  writeLocalDb({ ...db, hostels: nextHostels });
+  return updated;
+}
+
+export async function deleteHostel(id) {
+  if (isUsingLiveSupabase()) {
+    const { error } = await supabase.from('hostels').delete().eq('id', id);
+    if (error) throw error;
+    remoteCache = {
+      ...remoteCache,
+      hostels: remoteCache.hostels.filter((h) => h.id !== id),
+      users: remoteCache.users.map((u) => (u.hostel_id === id ? { ...u, hostel_id: null } : u)),
+      daily_dispatches: remoteCache.daily_dispatches.filter((d) => d.hostel_id !== id),
+    };
+    emitDataChange();
+    return;
+  }
+
+  const db = readLocalDb();
+  const deletedHostel = db.hostels.find((h) => h.id === id);
+  const fallbackParent = deletedHostel?.parent_hostel_id || null;
+  writeLocalDb({
+    ...db,
+    hostels: db.hostels
+      .filter((h) => h.id !== id)
+      .map((h) => (h.parent_hostel_id === id ? { ...h, parent_hostel_id: null } : h)),
+    users: db.users.map((u) => (u.hostel_id === id ? { ...u, hostel_id: fallbackParent } : u)),
+    daily_dispatches: db.daily_dispatches.filter((d) => d.hostel_id !== id),
+  });
+}
+
+export async function approveHostel(hostelId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_approve_hostel', {
+      p_hostel_id: hostelId,
+    });
+    if (error) throw error;
+    const updatedHostel = data?.hostel || null;
+    remoteCache = {
+      ...remoteCache,
+      hostels: remoteCache.hostels.map((h) =>
+        h.id === hostelId ? updatedHostel || { ...h, status: 'approved' } : h
+      ),
+      users: remoteCache.users.map((u) =>
+        u.hostel_id === hostelId && u.status === 'pending' ? { ...u, status: 'approved' } : u
+      ),
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  let approvedHostel = null;
+  let approvedUsersCount = 0;
+
+  const nextHostels = db.hostels.map((h) => {
+    if (h.id !== hostelId) return h;
+    approvedHostel = { ...h, status: 'approved' };
+    return approvedHostel;
+  });
+  const nextUsers = db.users.map((u) => {
+    if (u.hostel_id === hostelId && u.status === 'pending') {
+      approvedUsersCount += 1;
+      return { ...u, status: 'approved' };
+    }
+    return u;
+  });
+  writeLocalDb({ ...db, hostels: nextHostels, users: nextUsers });
+  return { hostel: approvedHostel, approvedUsersCount };
+}
+
+export async function rejectHostel(hostelId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reject_hostel', {
+      p_hostel_id: hostelId,
+    });
+    if (error) throw error;
+    const updatedHostel = data?.hostel || null;
+    remoteCache = {
+      ...remoteCache,
+      hostels: remoteCache.hostels.map((h) =>
+        h.id === hostelId ? updatedHostel || { ...h, status: 'rejected' } : h
+      ),
+      users: remoteCache.users.map((u) =>
+        u.hostel_id === hostelId && u.status === 'pending' ? { ...u, status: 'rejected' } : u
+      ),
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  let rejectedHostel = null;
+  const nextHostels = db.hostels.map((h) => {
+    if (h.id !== hostelId) return h;
+    rejectedHostel = { ...h, status: 'rejected' };
+    return rejectedHostel;
+  });
+  const nextUsers = db.users.map((u) =>
+    u.hostel_id === hostelId && u.status === 'pending' ? { ...u, status: 'rejected' } : u
+  );
+  writeLocalDb({ ...db, hostels: nextHostels, users: nextUsers });
+  return { hostel: rejectedHostel };
+}
+
+// ============================================================================
+// USERS
+// ============================================================================
+
+export function getUsers({ status, hostelId, role } = {}) {
+  const { users } = getActiveDb();
+  return users.filter((u) => {
+    if (status && u.status !== status) return false;
+    if (hostelId && u.hostel_id !== hostelId) return false;
+    if (role && u.role !== role) return false;
+    return true;
+  });
+}
+
+export function getUserById(id) {
+  if (!id) return null;
+  return getActiveDb().users.find((u) => u.id === id) || null;
+}
+
+export function getUserByEmail(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return null;
+  return getActiveDb().users.find((u) => u.email.toLowerCase() === normalized) || null;
+}
+
+export async function registerRecipient({
+  email,
+  full_name,
+  phone,
+  gender = '',
+  college = '',
+  course = '',
+  semester = '',
+  student_id = '',
+  room_number = '',
+  role,
+  people_count,
+  hostel_id,
+  newHostel,
+}) {
+  const cleanGender = gender === 'male' || gender === 'female' ? gender : '';
+  const cleanCollege = String(college || '').trim();
+  const cleanCourse = String(course || '').trim();
+  const cleanSemester = String(semester || '').trim();
+  const cleanStudentId = String(student_id || '').trim();
+  const cleanRoomNumber = String(room_number || '').trim();
+
+  if (isUsingLiveSupabase()) {
+    const baseRpcArgs = {
+      p_full_name: String(full_name || '').trim(),
+      p_phone: String(phone || '').trim(),
+      p_role: 'student',
+      p_people_count: 1,
+      p_hostel_id: newHostel ? null : hostel_id || null,
+      p_new_hostel: newHostel
+        ? {
+            name: String(newHostel.name || '').trim(),
+            address: String(newHostel.address || '').trim(),
+            landmark: String(newHostel.landmark || '').trim(),
+            pickup_phone: String(newHostel.pickup_phone || '').trim(),
+            pickup_phone_2: String(newHostel.pickup_phone_2 || '').trim(),
+            parent_hostel_id: newHostel.parent_hostel_id || null,
+            notes: String(newHostel.notes || '').trim(),
+            lat: Number(newHostel.lat),
+            lng: Number(newHostel.lng),
+          }
+        : null,
+    };
+
+    let { data, error } = await supabase.rpc('register_recipient_with_hostel', {
+      ...baseRpcArgs,
+      p_gender: cleanGender,
+      p_college: cleanCollege,
+      p_course: cleanCourse,
+      p_semester: cleanSemester,
+      p_student_id: cleanStudentId,
+      p_room_number: cleanRoomNumber,
+    });
+
+    if (error && isMissingFunctionError(error, 'register_recipient_with_hostel')) {
+      const retry = await supabase.rpc('register_recipient_with_hostel', baseRpcArgs);
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) throw error;
+    let nextHostels = remoteCache.hostels;
+    if (newHostel && data?.hostel_id) {
+      const hRes = await supabase
+        .from('hostels')
+        .select(PUBLIC_HOSTEL_COLUMNS)
+        .eq('id', data.hostel_id)
+        .maybeSingle();
+      if (!hRes.error && hRes.data) {
+        const exists = nextHostels.some((h) => h.id === hRes.data.id);
+        nextHostels = exists
+          ? nextHostels.map((h) => (h.id === hRes.data.id ? hRes.data : h))
+          : [...nextHostels, hRes.data];
+      }
+    }
+    remoteCache = {
+      ...remoteCache,
+      hostels: nextHostels,
+      users: data ? [data] : remoteCache.users,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const existingUser = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  const userId = existingUser ? existingUser.id : generateId('user');
+
+  let finalHostelId = hostel_id || null;
+  const nextHostels = [...db.hostels];
+
+  if (newHostel) {
+    const createdHostel = {
+      id: generateId('hostel'),
+      name: String(newHostel.name || '').trim(),
+      address: String(newHostel.address || '').trim(),
+      landmark: String(newHostel.landmark || '').trim(),
+      pickup_phone: String(newHostel.pickup_phone || '').trim(),
+      pickup_phone_2: String(newHostel.pickup_phone_2 || '').trim(),
+      parent_hostel_id: newHostel.parent_hostel_id || null,
+      lat: Number(newHostel.lat),
+      lng: Number(newHostel.lng),
+      status: 'pending',
+      submitted_by_user_id: userId,
+      notes: String(newHostel.notes || '').trim(),
+      created_at: new Date().toISOString(),
+    };
+    nextHostels.push(createdHostel);
+    finalHostelId = createdHostel.id;
+  }
+
+  const userPayload = {
+    id: userId,
+    email: normalizedEmail,
+    full_name: String(full_name || '').trim(),
+    phone: String(phone || '').trim(),
+    gender: cleanGender,
+    college: cleanCollege,
+    course: cleanCourse,
+    semester: cleanSemester,
+    student_id: cleanStudentId,
+    room_number: cleanRoomNumber,
+    role: 'student',
+    hostel_id: finalHostelId,
+    people_count: 1,
+    status: 'pending',
+    created_at: existingUser ? existingUser.created_at : new Date().toISOString(),
+  };
+
+  const nextUsers = existingUser
+    ? db.users.map((u) => (u.id === existingUser.id ? userPayload : u))
+    : [...db.users, userPayload];
+
+  writeLocalDb({ ...db, hostels: nextHostels, users: nextUsers });
+  return userPayload;
+}
+
+export async function updateUser(id, updates) {
+  const existing = getUserById(id);
+  const nextRole = updates.role !== undefined ? updates.role : existing?.role || 'student';
+  const nextPeopleCount =
+    nextRole === 'student'
+      ? 1
+      : updates.people_count !== undefined
+        ? Math.max(1, Math.min(200, Number(updates.people_count) || 1))
+        : existing?.people_count || 1;
+
+  const cleaned = {
+    ...updates,
+    role: nextRole,
+    people_count: nextPeopleCount,
+  };
+
+  if (isUsingLiveSupabase()) {
+    let { data, error } = await supabase
+      .from('users')
+      .update(cleaned)
+      .eq('id', id)
+      .select(USER_COLUMNS)
+      .single();
+
+    if (error && isMissingColumnError(error)) {
+      const retry = await supabase
+        .from('users')
+        .update(omitStudentDetailFields(cleaned))
+        .eq('id', id)
+        .select(USER_COLUMNS)
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) throw error;
+    remoteCache = {
+      ...remoteCache,
+      users: remoteCache.users.map((u) => (u.id === id ? data : u)),
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  let updated = null;
+  const nextUsers = db.users.map((u) => {
+    if (u.id !== id) return u;
+    updated = { ...u, ...cleaned };
+    return updated;
+  });
+  writeLocalDb({ ...db, users: nextUsers });
+  return updated;
+}
+
+export async function approveUser(userId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_approve_user', { p_user_id: userId });
+    if (error) throw error;
+    const approvedHostelId = data?.hostel_id || null;
+    remoteCache = {
+      ...remoteCache,
+      users: remoteCache.users.map((u) => (u.id === userId ? data : u)),
+      hostels: approvedHostelId
+        ? remoteCache.hostels.map((h) =>
+            h.id === approvedHostelId && h.status === 'pending' ? { ...h, status: 'approved' } : h
+          )
+        : remoteCache.hostels,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const targetUser = db.users.find((u) => u.id === userId);
+  if (!targetUser) return null;
+
+  let approvedUser = null;
+  const nextUsers = db.users.map((u) => {
+    if (u.id !== userId) return u;
+    approvedUser = { ...u, status: 'approved' };
+    return approvedUser;
+  });
+  const nextHostels = db.hostels.map((h) =>
+    h.id === targetUser.hostel_id && h.status === 'pending' ? { ...h, status: 'approved' } : h
+  );
+  writeLocalDb({ ...db, users: nextUsers, hostels: nextHostels });
+  return approvedUser;
+}
+
+export async function bulkApproveUsers(userIds) {
+  const uniqueIds = Array.from(new Set((userIds || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_bulk_approve_users', {
+      p_user_ids: uniqueIds,
+    });
+    if (error) {
+      if (isMissingFunctionError(error, 'admin_bulk_approve_users')) {
+        await Promise.all(
+          uniqueIds.map((uid) => supabase.rpc('admin_approve_user', { p_user_id: uid }))
+        );
+      } else {
+        throw error;
+      }
+    }
+    const idSet = new Set(uniqueIds);
+    const hostelIdsToApprove = new Set();
+    const nextUsers = remoteCache.users.map((u) => {
+      if (!idSet.has(u.id)) return u;
+      if (u.hostel_id) hostelIdsToApprove.add(u.hostel_id);
+      return { ...u, status: 'approved' };
+    });
+    const nextHostels = remoteCache.hostels.map((h) =>
+      hostelIdsToApprove.has(h.id) && h.status === 'pending' ? { ...h, status: 'approved' } : h
+    );
+    remoteCache = { ...remoteCache, users: nextUsers, hostels: nextHostels };
+    emitDataChange();
+    return typeof data === 'number' ? data : uniqueIds.length;
+  }
+
+  const db = readLocalDb();
+  const idSet = new Set(uniqueIds);
+  const hostelIdsToApprove = new Set();
+  const nextUsers = db.users.map((u) => {
+    if (!idSet.has(u.id)) return u;
+    if (u.hostel_id) hostelIdsToApprove.add(u.hostel_id);
+    return { ...u, status: 'approved' };
+  });
+  const nextHostels = db.hostels.map((h) =>
+    hostelIdsToApprove.has(h.id) && h.status === 'pending' ? { ...h, status: 'approved' } : h
+  );
+  writeLocalDb({ ...db, users: nextUsers, hostels: nextHostels });
+  return uniqueIds.length;
+}
+
+export async function rejectUser(userId) {
+  return updateUser(userId, { status: 'rejected' });
+}
+
+/**
+ * Permanently deletes a user record and all linked availability_overrides.
+ * Used for both in-app self-service account deletion and Admin compliance purges.
+ */
+export async function deleteUserAndData(userId) {
+  if (!userId) {
+    throw new Error('User ID is required to delete account data.');
+  }
+
+  // TODO: SUPABASE_DELETE_ACCOUNT
+  // When using Supabase Auth in production, invoke a secured Supabase Edge Function
+  // (backed by SUPABASE_SERVICE_ROLE_KEY) to atomically:
+  //   1. Delete all `availability_overrides` rows for the user
+  //   2. Unlink or remove user-owned metadata & delete the `public.users` row
+  //   3. Delete the corresponding `auth.users` account via `supabaseAdmin.auth.admin.deleteUser(authUserId)`
+  // Example:
+  //   const { error: fnError } = await supabase.functions.invoke('delete-account', {
+  //     body: { userId },
+  //   });
+  //   if (fnError) throw fnError;
+
+  if (isUsingLiveSupabase()) {
+    const targetUser = remoteCache.users.find((u) => u.id === userId) || null;
+
+    if (remoteCache.isAdminVerified) {
+      const { error: ovrErr } = await supabase
+        .from('availability_overrides')
+        .delete()
+        .eq('user_id', userId);
+      if (ovrErr) throw ovrErr;
+
+      // Clear PII submitter link on hostels without deleting shared approved hostels
+      await supabase
+        .from('hostels')
+        .update({ submitted_by_user_id: null })
+        .eq('submitted_by_user_id', userId);
+
+      const { error: userErr } = await supabase.from('users').delete().eq('id', userId);
+      if (userErr) throw userErr;
+    } else {
+      const { error: rpcErr } = await supabase.rpc('delete_my_account');
+      if (rpcErr) {
+        if (isMissingFunctionError(rpcErr, 'delete_my_account')) {
+          throw new Error(
+            'Account deletion backend function is not deployed yet. Apply supabase/migrations/202612180004_account_deletion_compliance.sql or deploy the delete-account Edge Function.'
+          );
+        }
+        throw rpcErr;
+      }
+    }
+
+    const targetEmail = targetUser?.email?.toLowerCase();
+    remoteCache = {
+      ...remoteCache,
+      users: remoteCache.users.filter((u) => u.id !== userId),
+      availability_overrides: remoteCache.availability_overrides.filter(
+        (o) => o.user_id !== userId
+      ),
+      hostels: remoteCache.hostels.map((h) =>
+        h.submitted_by_user_id === userId ? { ...h, submitted_by_user_id: null } : h
+      ),
+      deletion_requests: targetEmail
+        ? remoteCache.deletion_requests.map((r) =>
+            r.email?.toLowerCase() === targetEmail && r.status === 'pending'
+              ? {
+                  ...r,
+                  status: 'completed',
+                  processed_at: new Date().toISOString(),
+                  processed_by: remoteCache.isAdminVerified ? remoteCache.currentAuthEmail : 'self_service',
+                  purged_user_found: true,
+                }
+              : r
+          )
+        : remoteCache.deletion_requests,
+    };
+    emitDataChange();
+    return { deleted: true, deletedUserId: userId };
+  }
+
+  const db = readLocalDb();
+  const targetUser = db.users.find((u) => u.id === userId) || null;
+  const targetEmail = targetUser?.email?.toLowerCase() || '';
+  const deletedOverridesCount = db.availability_overrides.filter(
+    (o) => o.user_id === userId
+  ).length;
+  const nowIso = new Date().toISOString();
+
+  writeLocalDb({
+    ...db,
+    users: db.users.filter((u) => u.id !== userId),
+    availability_overrides: db.availability_overrides.filter((o) => o.user_id !== userId),
+    hostels: db.hostels.map((h) =>
+      h.submitted_by_user_id === userId ? { ...h, submitted_by_user_id: null } : h
+    ),
+    deletion_requests: (db.deletion_requests || []).map((r) =>
+      targetEmail && r.email?.toLowerCase() === targetEmail && r.status === 'pending'
+        ? {
+            ...r,
+            status: 'completed',
+            processed_at: nowIso,
+            processed_by: 'self_service',
+            purged_user_found: true,
+          }
+        : r
+    ),
+  });
+
+  return {
+    deleted: true,
+    deletedUserId: userId,
+    deletedOverridesCount,
+  };
+}
+
+export async function deleteUser(userId) {
+  return deleteUserAndData(userId);
+}
+
+// ============================================================================
+// PLAY STORE COMPLIANCE: WEB ACCOUNT DELETION REQUESTS
+// ============================================================================
+
+export function getDeletionRequests({ status } = {}) {
+  const { deletion_requests = [] } = getActiveDb();
+  const list = status
+    ? deletion_requests.filter((r) => r.status === status)
+    : [...deletion_requests];
+  return list.sort((a, b) => new Date(b.requested_at) - new Date(a.requested_at));
+}
+
+export async function submitDeletionRequest({ email, phone = '' }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').trim();
+
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid registered email address.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('submit_deletion_request', {
+      p_email: cleanEmail,
+      p_phone: cleanPhone,
+    });
+
+    if (!error && data) {
+      return data;
+    }
+
+    if (
+      error &&
+      !isMissingFunctionError(error, 'submit_deletion_request') &&
+      !isMissingRelationError(error, 'deletion_requests')
+    ) {
+      throw error;
+    }
+
+    // Fallback store if migration 0004 hasn't been executed on remote Supabase yet
+    const existingList = readFallbackDeletionRequests();
+    const existingIdx = existingList.findIndex(
+      (r) => r.email?.toLowerCase() === cleanEmail && r.status === 'pending'
+    );
+    const nowIso = new Date().toISOString();
+    let record;
+    let nextList;
+
+    if (existingIdx >= 0) {
+      record = {
+        ...existingList[existingIdx],
+        phone: cleanPhone || existingList[existingIdx].phone || '',
+        requested_at: nowIso,
+        updated_existing: true,
+      };
+      nextList = existingList.map((r, i) => (i === existingIdx ? record : r));
+    } else {
+      record = {
+        id: generateId('del'),
+        email: cleanEmail,
+        phone: cleanPhone,
+        status: 'pending',
+        requested_at: nowIso,
+        processed_at: null,
+        processed_by: null,
+        purged_user_found: null,
+      };
+      nextList = [record, ...existingList];
+    }
+
+    writeFallbackDeletionRequests(nextList);
+    if (remoteCache.isAdminVerified) {
+      remoteCache = { ...remoteCache, deletion_requests: nextList };
+      emitDataChange();
+    }
+    return record;
+  }
+
+  const db = readLocalDb();
+  const existingList = Array.isArray(db.deletion_requests) ? db.deletion_requests : [];
+  const existingIdx = existingList.findIndex(
+    (r) => r.email?.toLowerCase() === cleanEmail && r.status === 'pending'
+  );
+  const nowIso = new Date().toISOString();
+
+  if (existingIdx >= 0) {
+    const updated = {
+      ...existingList[existingIdx],
+      phone: cleanPhone || existingList[existingIdx].phone || '',
+      requested_at: nowIso,
+      updated_existing: true,
+    };
+    const nextList = existingList.map((r, i) => (i === existingIdx ? updated : r));
+    writeLocalDb({ ...db, deletion_requests: nextList });
+    return updated;
+  }
+
+  const created = {
+    id: generateId('del'),
+    email: cleanEmail,
+    phone: cleanPhone,
+    status: 'pending',
+    requested_at: nowIso,
+    processed_at: null,
+    processed_by: null,
+    purged_user_found: null,
+  };
+  writeLocalDb({ ...db, deletion_requests: [created, ...existingList] });
+  return created;
+}
+
+export async function approveAndPurgeDeletionRequest(requestId, adminEmail = '') {
+  const activeDb = getActiveDb();
+  const targetReq = (activeDb.deletion_requests || []).find((r) => r.id === requestId);
+  if (!targetReq) {
+    throw new Error('Deletion request could not be found.');
+  }
+
+  const targetEmail = String(targetReq.email || '').trim().toLowerCase();
+
+  // TODO: SUPABASE_DELETE_ACCOUNT
+  // In production, invoke a Supabase Edge Function with SUPABASE_SERVICE_ROLE_KEY
+  // to also purge the user's `auth.users` identity by auth_user_id / email after
+  // deleting `public.users` and `availability_overrides`.
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_complete_deletion_request', {
+      p_request_id: requestId,
+    });
+
+    if (!error) {
+      const updatedReq = data?.request || null;
+      const purgedUserId = data?.purged_user_id || null;
+      remoteCache = {
+        ...remoteCache,
+        users: purgedUserId
+          ? remoteCache.users.filter((u) => u.id !== purgedUserId)
+          : remoteCache.users,
+        availability_overrides: purgedUserId
+          ? remoteCache.availability_overrides.filter((o) => o.user_id !== purgedUserId)
+          : remoteCache.availability_overrides,
+        hostels: purgedUserId
+          ? remoteCache.hostels.map((h) =>
+              h.submitted_by_user_id === purgedUserId ? { ...h, submitted_by_user_id: null } : h
+            )
+          : remoteCache.hostels,
+        deletion_requests: updatedReq
+          ? remoteCache.deletion_requests.map((r) => (r.id === requestId ? updatedReq : r))
+          : remoteCache.deletion_requests,
+      };
+      emitDataChange();
+      return data;
+    }
+
+    if (
+      !isMissingFunctionError(error, 'admin_complete_deletion_request') &&
+      !isMissingRelationError(error, 'deletion_requests')
+    ) {
+      throw error;
+    }
+
+    // Resilient path if 0004 hasn't been executed on Supabase yet
+    const matchedUser = remoteCache.users.find(
+      (u) => String(u.email || '').trim().toLowerCase() === targetEmail
+    );
+    if (matchedUser) {
+      await deleteUserAndData(matchedUser.id);
+    }
+    const nowIso = new Date().toISOString();
+    const fallbackList = readFallbackDeletionRequests().map((r) =>
+      r.id === requestId
+        ? {
+            ...r,
+            status: 'completed',
+            processed_at: nowIso,
+            processed_by: adminEmail || remoteCache.currentAuthEmail || 'admin',
+            purged_user_found: Boolean(matchedUser),
+          }
+        : r
+    );
+    writeFallbackDeletionRequests(fallbackList);
+    remoteCache = { ...remoteCache, deletion_requests: fallbackList };
+    emitDataChange();
+    return {
+      request: fallbackList.find((r) => r.id === requestId),
+      purgedUser: matchedUser || null,
+      purged_user_found: Boolean(matchedUser),
+    };
+  }
+
+  const db = readLocalDb();
+  const matchedUser = db.users.find(
+    (u) => String(u.email || '').trim().toLowerCase() === targetEmail
+  );
+  if (matchedUser) {
+    await deleteUserAndData(matchedUser.id);
+  }
+
+  const refreshedDb = readLocalDb();
+  const nowIso = new Date().toISOString();
+  let updatedRequest = null;
+  const nextRequests = (refreshedDb.deletion_requests || []).map((r) => {
+    if (r.id !== requestId) return r;
+    updatedRequest = {
+      ...r,
+      status: 'completed',
+      processed_at: nowIso,
+      processed_by: adminEmail || 'admin',
+      purged_user_found: Boolean(matchedUser),
+    };
+    return updatedRequest;
+  });
+
+  writeLocalDb({ ...refreshedDb, deletion_requests: nextRequests });
+  return {
+    request: updatedRequest,
+    purgedUser: matchedUser || null,
+    purged_user_found: Boolean(matchedUser),
+  };
+}
+
+export async function dismissDeletionRequest(requestId) {
+  if (isUsingLiveSupabase()) {
+    const { error } = await supabase.from('deletion_requests').delete().eq('id', requestId);
+    if (error && !isMissingRelationError(error, 'deletion_requests')) {
+      throw error;
+    }
+    if (error && isMissingRelationError(error, 'deletion_requests')) {
+      const nextList = readFallbackDeletionRequests().filter((r) => r.id !== requestId);
+      writeFallbackDeletionRequests(nextList);
+      remoteCache = { ...remoteCache, deletion_requests: nextList };
+      emitDataChange();
+      return;
+    }
+    remoteCache = {
+      ...remoteCache,
+      deletion_requests: remoteCache.deletion_requests.filter((r) => r.id !== requestId),
+    };
+    emitDataChange();
+    return;
+  }
+
+  const db = readLocalDb();
+  writeLocalDb({
+    ...db,
+    deletion_requests: (db.deletion_requests || []).filter((r) => r.id !== requestId),
+  });
+}
+
+// ============================================================================
+// AVAILABILITY OVERRIDES
+// ============================================================================
+
+export function getAvailabilityOverrides({ userId, ramadanDay } = {}) {
+  const { availability_overrides } = getActiveDb();
+  return availability_overrides.filter((o) => {
+    if (userId && o.user_id !== userId) return false;
+    if (ramadanDay !== undefined && Number(o.ramadan_day) !== Number(ramadanDay)) return false;
+    return true;
+  });
+}
+
+export function isUserAvailableForDay(userId, ramadanDay) {
+  const { availability_overrides } = getActiveDb();
+  const match = availability_overrides.find(
+    (o) => o.user_id === userId && Number(o.ramadan_day) === Number(ramadanDay)
+  );
+  return match ? Boolean(match.is_available) : true;
+}
+
+export function getUserCalendarAvailability(userId) {
+  const { availability_overrides } = getActiveDb();
+  const userOverrides = availability_overrides.filter((o) => o.user_id === userId);
+  const map = {};
+  for (let day = 1; day <= 30; day++) {
+    const found = userOverrides.find((o) => Number(o.ramadan_day) === day);
+    map[day] = found ? Boolean(found.is_available) : true;
+  }
+  return map;
+}
+
+export function getUserCalendarDetails(userId) {
+  const { availability_overrides } = getActiveDb();
+  const userOverrides = availability_overrides.filter((o) => o.user_id === userId);
+  const details = {};
+  for (let day = 1; day <= 30; day++) {
+    const found = userOverrides.find((o) => Number(o.ramadan_day) === day);
+    const hasCustomCount =
+      found && found.requested_count !== null && found.requested_count !== undefined;
+    details[day] = {
+      isAvailable: found ? Boolean(found.is_available) : true,
+      requestedCount: hasCustomCount ? Number(found.requested_count) : null,
+    };
+  }
+  return details;
+}
+
+export async function setUserDayAvailability(
+  userId,
+  ramadanDay,
+  isAvailable,
+  requestedCount = undefined
+) {
+  const dayNum = Number(ramadanDay);
+  const nextVal = Boolean(isAvailable);
+  const hasCountArg = requestedCount !== undefined;
+  const normalizedCount = !hasCountArg
+    ? undefined
+    : nextVal && requestedCount !== null
+      ? Math.max(0, Math.min(200, Math.round(Number(requestedCount))))
+      : null;
+
+  if (isUsingLiveSupabase()) {
+    // Optimistic update for snappy 30-day calendar tapping
+    const prevOverrides = remoteCache.availability_overrides;
+    const idx = prevOverrides.findIndex(
+      (o) => o.user_id === userId && Number(o.ramadan_day) === dayNum
+    );
+    const prevRow = idx >= 0 ? prevOverrides[idx] : null;
+    const nextCountValue = hasCountArg
+      ? normalizedCount
+      : nextVal
+        ? prevRow?.requested_count ?? null
+        : null;
+
+    const effectivePrevAvailable = prevRow ? Boolean(prevRow.is_available) : true;
+    const effectivePrevCount = prevRow?.requested_count ?? null;
+    if (effectivePrevAvailable === nextVal && (nextCountValue ?? null) === effectivePrevCount) {
+      return nextVal;
+    }
+
+    const optimistic =
+      idx >= 0
+        ? prevOverrides.map((o, i) =>
+            i === idx ? { ...o, is_available: nextVal, requested_count: nextCountValue } : o
+          )
+        : [
+            ...prevOverrides,
+            {
+              id: generateId('ovr'),
+              user_id: userId,
+              ramadan_day: dayNum,
+              is_available: nextVal,
+              requested_count: nextCountValue,
+            },
+          ];
+    remoteCache = { ...remoteCache, availability_overrides: optimistic };
+    emitDataChange();
+
+    const basePayload = {
+      user_id: userId,
+      ramadan_day: dayNum,
+      is_available: nextVal,
+      updated_at: new Date().toISOString(),
+    };
+    const fullPayload =
+      nextCountValue !== undefined ? { ...basePayload, requested_count: nextCountValue } : basePayload;
+
+    let { data, error } = await supabase
+      .from('availability_overrides')
+      .upsert(fullPayload, { onConflict: 'user_id,ramadan_day' })
+      .select(OVERRIDE_COLUMNS)
+      .single();
+
+    if (error && isMissingColumnError(error, 'requested_count')) {
+      const retry = await supabase
+        .from('availability_overrides')
+        .upsert(basePayload, { onConflict: 'user_id,ramadan_day' })
+        .select(OVERRIDE_COLUMNS)
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      remoteCache = { ...remoteCache, availability_overrides: prevOverrides };
+      emitDataChange();
+      throw error;
+    }
+
+    const finalIdx = remoteCache.availability_overrides.findIndex(
+      (o) => o.user_id === userId && Number(o.ramadan_day) === dayNum
+    );
+    const synced =
+      finalIdx >= 0
+        ? remoteCache.availability_overrides.map((o, i) => (i === finalIdx ? data : o))
+        : [...remoteCache.availability_overrides, data];
+    remoteCache = { ...remoteCache, availability_overrides: synced };
+    emitDataChange();
+    return nextVal;
+  }
+
+  const db = readLocalDb();
+  const idx = db.availability_overrides.findIndex(
+    (o) => o.user_id === userId && Number(o.ramadan_day) === dayNum
+  );
+  const existing = idx >= 0 ? db.availability_overrides[idx] : null;
+  const resolvedCount = hasCountArg
+    ? normalizedCount
+    : nextVal
+      ? existing?.requested_count ?? null
+      : null;
+
+  const nextOverrides =
+    idx >= 0
+      ? db.availability_overrides.map((o, i) =>
+          i === idx ? { ...o, is_available: nextVal, requested_count: resolvedCount } : o
+        )
+      : [
+          ...db.availability_overrides,
+          {
+            id: generateId('ovr'),
+            user_id: userId,
+            ramadan_day: dayNum,
+            is_available: nextVal,
+            requested_count: resolvedCount,
+          },
+        ];
+  writeLocalDb({ ...db, availability_overrides: nextOverrides });
+  return nextVal;
+}
+
+export async function setUserDaysAvailability(userId, ramadanDays, isAvailable) {
+  const days = Array.from(
+    new Set(
+      (ramadanDays || [])
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 1 && d <= 30)
+    )
+  );
+  if (days.length === 0) return 0;
+
+  const nextVal = Boolean(isAvailable);
+  const daySet = new Set(days);
+
+  if (isUsingLiveSupabase()) {
+    const prevOverrides = remoteCache.availability_overrides;
+    const nowIso = new Date().toISOString();
+    const byDay = new Map(
+      prevOverrides
+        .filter((o) => o.user_id === userId)
+        .map((o) => [Number(o.ramadan_day), o])
+    );
+
+    const changedDays = [];
+    const payloadWithCount = [];
+    const payloadBase = [];
+
+    for (const dayNum of days) {
+      const prevRow = byDay.get(dayNum);
+      const prevAvailable = prevRow ? Boolean(prevRow.is_available) : true;
+      const nextCount = nextVal ? prevRow?.requested_count ?? null : null;
+      const prevCount = prevRow?.requested_count ?? null;
+      if (prevAvailable === nextVal && prevCount === nextCount) {
+        continue;
+      }
+      changedDays.push(dayNum);
+      payloadBase.push({
+        user_id: userId,
+        ramadan_day: dayNum,
+        is_available: nextVal,
+        updated_at: nowIso,
+      });
+      payloadWithCount.push({
+        user_id: userId,
+        ramadan_day: dayNum,
+        is_available: nextVal,
+        requested_count: nextCount,
+        updated_at: nowIso,
+      });
+    }
+
+    if (changedDays.length === 0) {
+      return 0;
+    }
+
+    const changedDaySet = new Set(changedDays);
+    const optimistic = [
+      ...prevOverrides.filter(
+        (o) => !(o.user_id === userId && changedDaySet.has(Number(o.ramadan_day)))
+      ),
+      ...changedDays.map((dayNum) => {
+        const prevRow = byDay.get(dayNum);
+        return {
+          id: prevRow?.id || generateId('ovr'),
+          user_id: userId,
+          ramadan_day: dayNum,
+          is_available: nextVal,
+          requested_count: nextVal ? prevRow?.requested_count ?? null : null,
+        };
+      }),
+    ];
+
+    remoteCache = { ...remoteCache, availability_overrides: optimistic };
+    emitDataChange();
+
+    let { data, error } = await supabase
+      .from('availability_overrides')
+      .upsert(payloadWithCount, { onConflict: 'user_id,ramadan_day' })
+      .select(OVERRIDE_COLUMNS);
+
+    if (error && isMissingColumnError(error, 'requested_count')) {
+      const retry = await supabase
+        .from('availability_overrides')
+        .upsert(payloadBase, { onConflict: 'user_id,ramadan_day' })
+        .select(OVERRIDE_COLUMNS);
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error) {
+      remoteCache = { ...remoteCache, availability_overrides: prevOverrides };
+      emitDataChange();
+      throw error;
+    }
+
+    const synced = [
+      ...remoteCache.availability_overrides.filter(
+        (o) => !(o.user_id === userId && changedDaySet.has(Number(o.ramadan_day)))
+      ),
+      ...(Array.isArray(data) ? data : []),
+    ];
+    remoteCache = { ...remoteCache, availability_overrides: synced };
+    emitDataChange();
+    return changedDays.length;
+  }
+
+  const db = readLocalDb();
+  const kept = db.availability_overrides.filter(
+    (o) => !(o.user_id === userId && daySet.has(Number(o.ramadan_day)))
+  );
+  const existingMap = new Map(
+    db.availability_overrides
+      .filter((o) => o.user_id === userId)
+      .map((o) => [Number(o.ramadan_day), o])
+  );
+  const nextRows = days.map((dayNum) => {
+    const existing = existingMap.get(dayNum);
+    return {
+      id: existing?.id || generateId('ovr'),
+      user_id: userId,
+      ramadan_day: dayNum,
+      is_available: nextVal,
+      requested_count: nextVal ? existing?.requested_count ?? null : null,
+    };
+  });
+  writeLocalDb({ ...db, availability_overrides: [...kept, ...nextRows] });
+  return days.length;
+}
+
+export async function toggleUserDayAvailability(userId, ramadanDay) {
+  const current = isUserAvailableForDay(userId, ramadanDay);
+  return setUserDayAvailability(userId, ramadanDay, !current);
+}
+
+// ============================================================================
+// DAILY DISPATCHES & KITCHEN SUMMARY
+// ============================================================================
+
+export function getDispatchesForDay(ramadanDay) {
+  const { daily_dispatches } = getActiveDb();
+  return daily_dispatches.filter((d) => Number(d.ramadan_day) === Number(ramadanDay));
+}
+
+export function getDispatchForHostelDay(ramadanDay, hostelId) {
+  const dispatches = getDispatchesForDay(ramadanDay);
+  return (
+    dispatches.find((d) => d.hostel_id === hostelId) || {
+      id: null,
+      ramadan_day: Number(ramadanDay),
+      hostel_id: hostelId,
+      status: 'preparing',
+      marked_ready_at: null,
+      meal_count_snapshot: null,
+    }
+  );
+}
+
+export function getKitchenSummaryForDay(ramadanDay) {
+  const db = getActiveDb();
+  const dayNum = Number(ramadanDay);
+  const { hostels, users, availability_overrides, daily_dispatches, app_settings } = db;
+  const bufferPct = Number(app_settings.buffer_percentage) || 0;
+
+  const approvedHostels = hostels.filter((h) => h.status === 'approved');
+  const mainApprovedHostels = approvedHostels.filter((h) => !h.parent_hostel_id);
+  const subApprovedHostels = approvedHostels.filter((h) => Boolean(h.parent_hostel_id));
+  const hostelMap = new Map(hostels.map((h) => [h.id, h]));
+  const pendingHostels = hostels.filter((h) => h.status === 'pending');
+  const pendingUsers = users.filter((u) => u.status === 'pending');
+  const pendingDeletionRequestsCount = (db.deletion_requests || []).filter(
+    (r) => r.status === 'pending'
+  ).length;
+
+  // Sort rows so main hostels come first, immediately followed by any sub-locations under them
+  const orderedApprovedHostels = [];
+  for (const main of mainApprovedHostels) {
+    orderedApprovedHostels.push(main);
+    for (const sub of subApprovedHostels) {
+      if (sub.parent_hostel_id === main.id) {
+        orderedApprovedHostels.push(sub);
+      }
+    }
+  }
+  for (const sub of subApprovedHostels) {
+    if (!orderedApprovedHostels.some((h) => h.id === sub.id)) {
+      orderedApprovedHostels.push(sub);
+    }
+  }
+
+  const dayOverridesMap = new Map();
+  for (const ovr of availability_overrides) {
+    if (Number(ovr.ramadan_day) === dayNum) {
+      dayOverridesMap.set(ovr.user_id, ovr);
+    }
+  }
+
+  const dayDispatchMap = new Map();
+  for (const disp of daily_dispatches) {
+    if (Number(disp.ramadan_day) === dayNum) {
+      dayDispatchMap.set(disp.hostel_id, disp);
+    }
+  }
+
+  let totalApprovedResidents = 0;
+  let totalActiveToday = 0;
+  let totalSkippedToday = 0;
+  let totalPackagesToCook = 0;
+  let readyHostelsCount = 0;
+  let completedHostelsCount = 0;
+
+  const rows = orderedApprovedHostels.map((hostel) => {
+    const parentHostel = hostel.parent_hostel_id
+      ? hostelMap.get(hostel.parent_hostel_id) || null
+      : null;
+    const hostelUsers = users.filter((u) => u.status === 'approved' && u.hostel_id === hostel.id);
+
+    let approvedResidents = 0;
+    let activeCount = 0;
+    let skippedCount = 0;
+
+    for (const user of hostelUsers) {
+      const fullCount = Number(user.people_count) || 1;
+      approvedResidents += fullCount;
+      const ovr = dayOverridesMap.get(user.id);
+      const isAvailable = ovr ? Boolean(ovr.is_available) : true;
+      if (!isAvailable) {
+        skippedCount += fullCount;
+      } else if (ovr?.requested_count !== null && ovr?.requested_count !== undefined) {
+        const effective = Math.min(fullCount, Math.max(0, Number(ovr.requested_count)));
+        activeCount += effective;
+        skippedCount += Math.max(0, fullCount - effective);
+      } else {
+        activeCount += fullCount;
+      }
+    }
+
+    const packagesToPack =
+      activeCount === 0 ? 0 : Math.ceil(activeCount * (1 + bufferPct / 100));
+
+    const dispatch = dayDispatchMap.get(hostel.id) || {
+      id: null,
+      ramadan_day: dayNum,
+      hostel_id: hostel.id,
+      status: 'preparing',
+      marked_ready_at: null,
+      meal_count_snapshot: null,
+    };
+
+    if (dispatch.status === 'ready') readyHostelsCount += 1;
+    if (dispatch.status === 'completed') completedHostelsCount += 1;
+
+    totalApprovedResidents += approvedResidents;
+    totalActiveToday += activeCount;
+    totalSkippedToday += skippedCount;
+    totalPackagesToCook += packagesToPack;
+
+    return {
+      hostel,
+      parentHostel,
+      approvedResidents,
+      activeCount,
+      skippedCount,
+      packagesToPack,
+      dispatch,
+    };
+  });
+
+  return {
+    ramadanDay: dayNum,
+    bufferPercentage: bufferPct,
+    totalApprovedResidents,
+    totalActiveToday,
+    totalSkippedToday,
+    totalPackagesToCook,
+    activeHostelsCount: mainApprovedHostels.length,
+    activeSubLocationsCount: subApprovedHostels.length,
+    activeLocationsCount: approvedHostels.length,
+    readyHostelsCount,
+    completedHostelsCount,
+    pendingUsersCount: pendingUsers.length,
+    pendingHostelsCount: pendingHostels.length,
+    pendingDeletionRequestsCount,
+    totalPendingApprovals:
+      pendingUsers.length + pendingHostels.length + pendingDeletionRequestsCount,
+    rows,
+  };
+}
+
+export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
+  const dayNum = Number(ramadanDay);
+  const summary = getKitchenSummaryForDay(dayNum);
+  const row = summary.rows.find((r) => r.hostel.id === hostelId);
+  const computedPackages = row ? row.packagesToPack : 0;
+
+  const db = getActiveDb();
+  const existing = db.daily_dispatches.find(
+    (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
+  );
+
+  const nextPayload = {
+    ramadan_day: dayNum,
+    hostel_id: hostelId,
+    status,
+    marked_ready_at:
+      status === 'preparing'
+        ? null
+        : existing?.marked_ready_at || new Date().toISOString(),
+    meal_count_snapshot:
+      status === 'preparing'
+        ? null
+        : status === 'ready'
+          ? computedPackages
+          : existing?.meal_count_snapshot ?? computedPackages,
+  };
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase
+      .from('daily_dispatches')
+      .upsert(nextPayload, { onConflict: 'ramadan_day,hostel_id' })
+      .select(DISPATCH_COLUMNS)
+      .single();
+    if (error) throw error;
+    const idx = remoteCache.daily_dispatches.findIndex(
+      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
+    );
+    remoteCache = {
+      ...remoteCache,
+      daily_dispatches:
+        idx >= 0
+          ? remoteCache.daily_dispatches.map((d, i) => (i === idx ? data : d))
+          : [...remoteCache.daily_dispatches, data],
+    };
+    emitDataChange('rider_sync');
+    void broadcastSyncSignal('rider_sync');
+    return data;
+  }
+
+  const localDb = readLocalDb();
+  const idx = localDb.daily_dispatches.findIndex(
+    (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
+  );
+  const nextDispatch = {
+    id: existing?.id || generateId('disp'),
+    ...nextPayload,
+  };
+  const nextDispatches =
+    idx >= 0
+      ? localDb.daily_dispatches.map((d, i) => (i === idx ? nextDispatch : d))
+      : [...localDb.daily_dispatches, nextDispatch];
+  writeLocalDb({ ...localDb, daily_dispatches: nextDispatches });
+  return nextDispatch;
+}
+
+export async function markAllHostelsReady(ramadanDay) {
+  const dayNum = Number(ramadanDay);
+  const summary = getKitchenSummaryForDay(dayNum);
+  const db = getActiveDb();
+  const nowIso = new Date().toISOString();
+
+  const payloads = [];
+  for (const row of summary.rows) {
+    if (row.dispatch.status === 'completed') continue;
+    const existing = db.daily_dispatches.find(
+      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === row.hostel.id
+    );
+    payloads.push({
+      ramadan_day: dayNum,
+      hostel_id: row.hostel.id,
+      status: 'ready',
+      marked_ready_at: existing?.marked_ready_at || nowIso,
+      meal_count_snapshot: row.packagesToPack,
+    });
+  }
+
+  if (isUsingLiveSupabase()) {
+    if (payloads.length > 0) {
+      const { data, error } = await supabase
+        .from('daily_dispatches')
+        .upsert(payloads, { onConflict: 'ramadan_day,hostel_id' })
+        .select(DISPATCH_COLUMNS);
+      if (error) throw error;
+      if (Array.isArray(data)) {
+        const byKey = new Map(data.map((d) => [`${Number(d.ramadan_day)}:${d.hostel_id}`, d]));
+        const kept = remoteCache.daily_dispatches.filter(
+          (d) => !byKey.has(`${Number(d.ramadan_day)}:${d.hostel_id}`)
+        );
+        remoteCache = { ...remoteCache, daily_dispatches: [...kept, ...data] };
+        emitDataChange('rider_sync');
+      }
+      void broadcastSyncSignal('rider_sync');
+    }
+    return payloads.length;
+  }
+
+  const localDb = readLocalDb();
+  const nextDispatches = [...localDb.daily_dispatches];
+  for (const item of payloads) {
+    const idx = nextDispatches.findIndex(
+      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === item.hostel_id
+    );
+    if (idx >= 0) {
+      nextDispatches[idx] = { ...nextDispatches[idx], ...item };
+    } else {
+      nextDispatches.push({ id: generateId('disp'), ...item });
+    }
+  }
+  writeLocalDb({ ...localDb, daily_dispatches: nextDispatches });
+  return payloads.length;
+}
+
+export async function fetchRiderReadyDispatchesRemote(pin) {
+  if (!supabase) return { ok: false, error: 'Supabase not configured' };
+  const { data, error } = await supabase.rpc('rider_get_ready_dispatches', {
+    p_pin: String(pin || '').trim(),
+  });
+  if (error) {
+    return {
+      ok: false,
+      error: error.message || 'Incorrect Rider PIN. Contact the Markaz Coordinator.',
+    };
+  }
+  remoteCache = applyRiderPayload(remoteCache, data);
+  lastSyncedAt = Date.now();
+  emitDataChange();
+  return { ok: true, data: remoteCache.riderSnapshot };
+}
+
+export function getReadyDispatchesForRider() {
+  if (isUsingLiveSupabase()) {
+    return remoteCache.riderSnapshot;
+  }
+
+  const db = readLocalDb();
+  const currentDay = Number(db.app_settings.current_ramadan_day);
+  const approvedHostels = db.hostels.filter((h) => h.status === 'approved');
+  const hostelMap = new Map(approvedHostels.map((h) => [h.id, h]));
+
+  const readyItems = [];
+  let completedCount = 0;
+
+  for (const disp of db.daily_dispatches) {
+    if (Number(disp.ramadan_day) !== currentDay) continue;
+    const hostel = hostelMap.get(disp.hostel_id);
+    if (!hostel) continue;
+
+    if (disp.status === 'completed') {
+      completedCount += 1;
+      continue;
+    }
+
+    if (disp.status === 'ready') {
+      readyItems.push({
+        dispatchId: disp.id,
+        ramadanDay: currentDay,
+        markedReadyAt: disp.marked_ready_at,
+        packagesCount: Number(disp.meal_count_snapshot) || 0,
+        hostel: {
+          id: hostel.id,
+          name: hostel.name,
+          address: hostel.address,
+          landmark: hostel.landmark,
+          pickup_phone: hostel.pickup_phone || '',
+          pickup_phone_2: hostel.pickup_phone_2 || '',
+          parent_hostel_id: hostel.parent_hostel_id || null,
+          parent_hostel_name: hostel.parent_hostel_id
+            ? hostelMap.get(hostel.parent_hostel_id)?.name || null
+            : null,
+          lat: hostel.lat,
+          lng: hostel.lng,
+          notes: hostel.notes,
+        },
+      });
+    }
+  }
+
+  return {
+    currentRamadanDay: currentDay,
+    ramadanStartDate: db.app_settings.ramadan_start_date,
+    readyItems,
+    totalPackagesReady: readyItems.reduce((sum, item) => sum + item.packagesCount, 0),
+    completedCount,
+    totalApprovedHostels: approvedHostels.length,
+  };
+}

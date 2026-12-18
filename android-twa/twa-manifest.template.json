@@ -1,0 +1,30 @@
+{
+  "packageId": "com.markaz.sehri",
+  "host": "<MY_DEPLOYED_DOMAIN>",
+  "name": "Markaz Ramadan Sehri Distribution",
+  "launcherName": "Markaz Sehri",
+  "display": "standalone",
+  "themeColor": "#191817",
+  "themeColorDark": "#191817",
+  "navigationColor": "#191817",
+  "navigationColorDark": "#191817",
+  "navigationDividerColor": "#DFD5C5",
+  "navigationDividerColorDark": "#2C2824",
+  "backgroundColor": "#F5F0E7",
+  "enableNotifications": true,
+  "startUrl": "/?app=android",
+  "iconUrl": "https://<MY_DEPLOYED_DOMAIN>/icons/icon-512.png",
+  "maskableIconUrl": "https://<MY_DEPLOYED_DOMAIN>/icons/icon-512-maskable.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "markaz-sehri"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://<MY_DEPLOYED_DOMAIN>/manifest.json",
+  "fallbackType": "customtabs",
+  "orientation": "portrait"
+}
