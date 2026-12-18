@@ -22,4 +22,5 @@ android-twa/*.apk
 android-twa/*.aab
 android-twa/.gradle/
 android-twa/local.properties
+android-twa/build/
 android-twa/app/build/
