@@ -256,6 +256,18 @@ const STUDENT_DETAIL_FIELDS = [
   'room_number',
 ];
 
+function normalizeUserRecord(userRow) {
+  if (!userRow || typeof userRow !== 'object') return null;
+  const email = String(userRow.email || '').trim().toLowerCase();
+  if (!userRow.id || !email) return null;
+  return {
+    ...userRow,
+    email,
+    full_name: String(userRow.full_name || ''),
+    phone: String(userRow.phone || ''),
+  };
+}
+
 function omitStudentDetailFields(obj) {
   const next = { ...obj };
   STUDENT_DETAIL_FIELDS.forEach((field) => {
@@ -866,14 +878,14 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
             linkedAuthUserId = session.user.id;
           }
           isAdmin = Boolean(prefetchedUserRes.data?.is_admin);
-          linkedUser = prefetchedUserRes.data?.user || null;
+          linkedUser = normalizeUserRecord(prefetchedUserRes.data?.user);
         } else {
           isAdmin = Boolean(remoteCache.isAdminVerified);
           if (!isAdmin) {
             if (!prefetchedUserRes.error) {
-              linkedUser = prefetchedUserRes.data || null;
+              linkedUser = normalizeUserRecord(prefetchedUserRes.data);
             } else {
-              linkedUser = remoteCache.users[0] || null;
+              linkedUser = normalizeUserRecord(remoteCache.users[0]);
             }
           }
         }
@@ -883,7 +895,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           linkedAuthUserId = session.user.id;
         }
         isAdmin = Boolean(linkRes.data?.is_admin);
-        linkedUser = linkRes.data?.user || null;
+        linkedUser = normalizeUserRecord(linkRes.data?.user);
       } else {
         isAdmin = Boolean(remoteCache.isAdminVerified);
         if (!isAdmin) {
@@ -893,9 +905,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
             .eq('auth_user_id', session.user.id)
             .maybeSingle();
           if (!userRes.error) {
-            linkedUser = userRes.data || null;
+            linkedUser = normalizeUserRecord(userRes.data);
           } else {
-            linkedUser = remoteCache.users[0] || null;
+            linkedUser = normalizeUserRecord(remoteCache.users[0]);
           }
         }
       }
@@ -957,7 +969,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
               .order('name', { ascending: true })
               .limit(1000),
           ]);
-        if (!usersRes.error && Array.isArray(usersRes.data)) nextCache.users = usersRes.data;
+        if (!usersRes.error && Array.isArray(usersRes.data)) {
+          nextCache.users = usersRes.data.map(normalizeUserRecord).filter(Boolean);
+        }
         if (!ovrRes.error && Array.isArray(ovrRes.data)) {
           nextCache.availability_overrides = ovrRes.data;
         }
@@ -1445,7 +1459,11 @@ export function getUserById(id) {
 export function getUserByEmail(email) {
   const normalized = String(email || '').trim().toLowerCase();
   if (!normalized) return null;
-  return getActiveDb().users.find((u) => u.email.toLowerCase() === normalized) || null;
+  return (
+    getActiveDb().users.find(
+      (u) => String(u?.email || '').trim().toLowerCase() === normalized
+    ) || null
+  );
 }
 
 export async function registerRecipient({
@@ -1523,18 +1541,21 @@ export async function registerRecipient({
           : [...nextHostels, hRes.data];
       }
     }
+    const normalizedRegistered = normalizeUserRecord(data);
     remoteCache = {
       ...remoteCache,
       hostels: nextHostels,
-      users: data ? [data] : remoteCache.users,
+      users: normalizedRegistered ? [normalizedRegistered] : remoteCache.users,
     };
     emitDataChange();
-    return data;
+    return normalizedRegistered || data;
   }
 
   const db = readLocalDb();
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  const existingUser = db.users.find((u) => u.email.toLowerCase() === normalizedEmail);
+  const existingUser = db.users.find(
+    (u) => String(u?.email || '').trim().toLowerCase() === normalizedEmail
+  );
   const userId = existingUser ? existingUser.id : generateId('user');
 
   let finalHostelId = hostel_id || null;

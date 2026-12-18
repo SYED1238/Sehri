@@ -29,7 +29,7 @@ export function AdminEmailsManager({
       return;
     }
 
-    const existingSet = new Set(authorizedEmails.map((em) => em.toLowerCase()));
+    const existingSet = new Set(authorizedEmails.map((em) => String(em || '').toLowerCase()));
     const fresh = candidates.filter((c) => !existingSet.has(c));
 
     if (fresh.length === 0) {
@@ -37,7 +37,9 @@ export function AdminEmailsManager({
       return;
     }
 
-    const nextList = Array.from(new Set([...authorizedEmails.map((em) => em.toLowerCase()), ...fresh]));
+    const nextList = Array.from(
+      new Set([...authorizedEmails.map((em) => String(em || '').toLowerCase()), ...fresh])
+    );
     onUpdateSettings(
       { authorized_admin_emails: nextList },
       `Added ${fresh.join(', ')} — they can now sign into Admin Portal`
@@ -48,7 +50,7 @@ export function AdminEmailsManager({
   const handleRemoveAdminEmail = (emailToRemove) => {
     if (authorizedEmails.length <= 1) return;
     const nextList = authorizedEmails.filter(
-      (e) => e.toLowerCase() !== emailToRemove.toLowerCase()
+      (e) => String(e || '').toLowerCase() !== String(emailToRemove || '').toLowerCase()
     );
     onUpdateSettings({ authorized_admin_emails: nextList }, `Removed admin access for ${emailToRemove}`);
   };
@@ -102,7 +104,8 @@ export function AdminEmailsManager({
 
         <ul className="max-h-60 space-y-2 overflow-y-auto pr-0.5">
           {authorizedEmails.map((email) => {
-            const isSelf = email.toLowerCase() === currentAdminEmail?.toLowerCase();
+            const isSelf =
+              String(email || '').toLowerCase() === String(currentAdminEmail || '').toLowerCase();
             const isLast = authorizedEmails.length <= 1;
             return (
               <li

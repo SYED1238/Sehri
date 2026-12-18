@@ -350,7 +350,7 @@ export function AdminInventoryTab({
   };
 
   const availableSuggestions = SUGGESTED_CATEGORIES.filter(
-    (s) => !categories.some((c) => c.name.trim().toLowerCase() === s.toLowerCase())
+    (s) => !categories.some((c) => String(c?.name || '').trim().toLowerCase() === s.toLowerCase())
   );
 
   return (

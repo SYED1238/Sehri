@@ -683,7 +683,7 @@ export function getActiveAdminSession() {
   const allowlist = (getSettings().authorized_admin_emails || []).map((e) =>
     String(e).trim().toLowerCase()
   );
-  if (!allowlist.includes(adminSession.email.toLowerCase())) {
+  if (!allowlist.includes(String(adminSession.email || '').toLowerCase())) {
     return null;
   }
   return adminSession;

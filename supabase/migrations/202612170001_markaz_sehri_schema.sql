@@ -541,7 +541,7 @@ BEGIN
   LIMIT 1;
 
   RETURN jsonb_build_object(
-    'user', to_jsonb(v_user),
+    'user', CASE WHEN v_user.id IS NULL THEN NULL ELSE to_jsonb(v_user) END,
     'is_admin', private.is_markaz_admin()
   );
 END;

@@ -53,9 +53,9 @@ export function AdminPeopleTab({
       if (q) {
         const hName = hostelMap.get(u.hostel_id)?.name?.toLowerCase() || '';
         const match =
-          u.full_name.toLowerCase().includes(q) ||
-          u.email.toLowerCase().includes(q) ||
-          u.phone.toLowerCase().includes(q) ||
+          String(u?.full_name || '').toLowerCase().includes(q) ||
+          String(u?.email || '').toLowerCase().includes(q) ||
+          String(u?.phone || '').toLowerCase().includes(q) ||
           (u.college || '').toLowerCase().includes(q) ||
           (u.course || '').toLowerCase().includes(q) ||
           (u.semester || '').toLowerCase().includes(q) ||

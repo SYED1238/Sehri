@@ -92,9 +92,9 @@ export function OnboardingForm({
         ? hostelMap.get(h.parent_hostel_id)?.name?.toLowerCase() || ''
         : '';
       return (
-        h.name.toLowerCase().includes(q) ||
-        h.address.toLowerCase().includes(q) ||
-        h.landmark.toLowerCase().includes(q) ||
+        String(h?.name || '').toLowerCase().includes(q) ||
+        String(h?.address || '').toLowerCase().includes(q) ||
+        String(h?.landmark || '').toLowerCase().includes(q) ||
         parentName.includes(q)
       );
     });
