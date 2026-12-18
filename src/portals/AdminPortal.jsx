@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   LogOut,
   MailPlus,
+  Package,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -14,18 +15,26 @@ import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import { GlassModal, MobileBottomNav } from '../components/GlassUI';
 import {
+  adjustInventoryItemQuantity,
   approveAndPurgeDeletionRequest,
   approveHostel,
   approveUser,
   bulkApproveUsers,
   createHostel,
+  createInventoryCategory,
+  createInventoryItem,
   deleteHostel,
+  deleteInventoryCategory,
+  deleteInventoryItem,
   deleteUser,
   dismissDeletionRequest,
   getDeletionRequests,
   getHostels,
+  getInventoryCategories,
+  getInventoryItems,
   getKitchenSummaryForDay,
   getUsers,
+  isInventorySchemaReady,
   isUsingLiveSupabase,
   manualRefreshData,
   markAllHostelsReady,
@@ -33,8 +42,11 @@ import {
   rejectUser,
   resetDemoData,
   setHostelDispatchStatus,
+  setInventoryItemStock,
   setUserDayAvailability,
   updateHostel,
+  updateInventoryCategory,
+  updateInventoryItem,
   updateSettings,
   updateUser,
 } from '../services/dataService';
@@ -51,6 +63,7 @@ import { AdminDashboardTab } from './admin/AdminDashboardTab';
 import { AdminHostelsTab } from './admin/AdminHostelsTab';
 import { AdminApprovalsTab } from './admin/AdminApprovalsTab';
 import { AdminPeopleTab } from './admin/AdminPeopleTab';
+import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminSettingsTab } from './admin/AdminSettingsTab';
 import { AdminEmailsManager } from './admin/AdminEmailsManager';
 
@@ -123,6 +136,8 @@ export function AdminPortal() {
   const allDeletionRequests = getDeletionRequests();
   const pendingDeletionRequests = allDeletionRequests.filter((r) => r.status === 'pending');
   const completedDeletionRequests = allDeletionRequests.filter((r) => r.status === 'completed');
+  const inventoryCategories = getInventoryCategories();
+  const inventoryItems = getInventoryItems();
 
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -134,6 +149,7 @@ export function AdminPortal() {
       badge: summary.totalPendingApprovals,
     },
     { id: 'people', label: 'People', icon: Users },
+    { id: 'inventory', label: 'Inventory', icon: Package },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -434,6 +450,68 @@ export function AdminPortal() {
                 `${u.full_name} — Day ${day} set to ${nextVal ? 'ON (Need Sehri)' : 'OFF (Skip)'}`,
                 { type: nextVal ? 'success' : 'amber' }
               );
+            })
+          }
+        />
+      )}
+
+      {activeTab === 'inventory' && (
+        <AdminInventoryTab
+          categories={inventoryCategories}
+          items={inventoryItems}
+          liveSupabase={isUsingLiveSupabase()}
+          inventorySchemaReady={isInventorySchemaReady()}
+          onCreateCategory={async (payload) => {
+            const created = await createInventoryCategory(payload);
+            showToast(`Added category: ${created.name}`, { type: 'success' });
+            return created;
+          }}
+          onUpdateCategory={async (id, payload) => {
+            const updated = await updateInventoryCategory(id, payload);
+            showToast(`Renamed category to ${updated?.name || payload.name}`, { type: 'success' });
+            return updated;
+          }}
+          onDeleteCategory={(id) =>
+            runAction(async () => {
+              await deleteInventoryCategory(id);
+              showToast('Category removed', { type: 'amber' });
+            })
+          }
+          onCreateItem={async (payload) => {
+            const created = await createInventoryItem(payload);
+            showToast(`Added ${created.name} (${created.quantity} ${created.unit})`, {
+              type: 'success',
+            });
+            return created;
+          }}
+          onUpdateItem={async (id, payload) => {
+            const updated = await updateInventoryItem(id, payload);
+            showToast(`Updated ${updated?.name || 'item'}`, { type: 'success' });
+            return updated;
+          }}
+          onSetItemStock={(item, inStock) =>
+            runAction(async () => {
+              await setInventoryItemStock(item.id, inStock);
+              showToast(
+                `${item.name} marked ${inStock ? 'In Stock' : 'Out of Stock'}`,
+                { type: inStock ? 'success' : 'amber' }
+              );
+            })
+          }
+          onAdjustItemQuantity={(item, delta) =>
+            runAction(async () => {
+              const updated = await adjustInventoryItemQuantity(item.id, delta);
+              if (updated) {
+                showToast(`${item.name}: ${updated.quantity} ${updated.unit}`, {
+                  type: 'success',
+                });
+              }
+            })
+          }
+          onDeleteItem={(id) =>
+            runAction(async () => {
+              await deleteInventoryItem(id);
+              showToast('Inventory item removed', { type: 'amber' });
             })
           }
         />

@@ -71,12 +71,17 @@ export function StatusBadge({ status, label, className = '' }) {
  * Thumb-friendly FoodBliz-styled mobile bottom pill navigation bar.
  */
 export function MobileBottomNav({ items, activeId, onChange }) {
+  const compact = items.length > 5;
   return (
     <nav
       aria-label="Portal sections"
       className="no-print fixed right-3 bottom-3 left-3 z-40 sm:hidden pb-safe"
     >
-      <div className="mx-auto flex max-w-md items-center justify-around gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 p-1.5 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md">
+      <div
+        className={`mx-auto flex items-center justify-around rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md ${
+          compact ? 'max-w-lg gap-0.5 p-1' : 'max-w-md gap-1 p-1.5'
+        }`}
+      >
         {items.map((item) => {
           const Icon = item.icon;
           const active = item.id === activeId;
@@ -85,7 +90,9 @@ export function MobileBottomNav({ items, activeId, onChange }) {
               key={item.id}
               type="button"
               onClick={() => onChange(item.id)}
-              className={`relative flex min-h-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1 text-[11px] font-bold transition-all duration-200 ${
+              className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1 font-bold transition-all duration-200 ${
+                compact ? 'px-1 text-[9.5px]' : 'px-2 text-[11px]'
+              } ${
                 active
                   ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_20px_-10px_rgba(25,24,23,0.55)]'
                   : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
@@ -95,8 +102,8 @@ export function MobileBottomNav({ items, activeId, onChange }) {
               <span className="max-w-full truncate">{item.label}</span>
               {item.badge > 0 ? (
                 <span
-                  className={`absolute top-1 right-2.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-extrabold ${
-                    active ? 'bg-[#E66B50] text-[#FAF7F1]' : 'bg-[#E66B50] text-[#FAF7F1]'
+                  className={`absolute top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E66B50] px-1 text-[10px] font-extrabold text-[#FAF7F1] ${
+                    compact ? 'right-1' : 'right-2.5'
                   }`}
                 >
                   {item.badge}

@@ -7,6 +7,8 @@
  *  - daily_dispatches
  *  - app_settings
  *  - deletion_requests
+ *  - inventory_categories
+ *  - inventory_items
  *
  * Totals on Day 14 (current_ramadan_day):
  *  - 6 approved hostels
@@ -691,6 +693,105 @@ export function createInitialSeedData() {
 
   const deletion_requests = [];
 
+  const inventory_categories = [
+    { id: 'cat-grains', name: 'Rice & Grains', created_at: createdBase },
+    { id: 'cat-oils', name: 'Oil & Ghee', created_at: createdBase },
+    { id: 'cat-protein', name: 'Meat & Protein', created_at: createdBase },
+    { id: 'cat-spices', name: 'Spices & Dry Fruits', created_at: createdBase },
+    { id: 'cat-packing', name: 'Packing & Water', created_at: createdBase },
+  ];
+
+  const inventory_items = [
+    {
+      id: 'inv-1',
+      category_id: 'cat-grains',
+      name: 'Basmati Rice',
+      quantity: 120,
+      unit: 'kg',
+      in_stock: true,
+      notes: '25 kg sacks in dry store',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-2',
+      category_id: 'cat-grains',
+      name: 'Wheat Flour (Atta)',
+      quantity: 45,
+      unit: 'kg',
+      in_stock: true,
+      notes: 'For chapati prep',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-3',
+      category_id: 'cat-oils',
+      name: 'Sunflower Cooking Oil',
+      quantity: 30,
+      unit: 'liter',
+      in_stock: true,
+      notes: '15L tins',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-4',
+      category_id: 'cat-oils',
+      name: 'Pure Cow Ghee',
+      quantity: 0,
+      unit: 'liter',
+      in_stock: false,
+      notes: 'Need restock before tonight',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-5',
+      category_id: 'cat-protein',
+      name: 'Fresh Chicken',
+      quantity: 65,
+      unit: 'kg',
+      in_stock: true,
+      notes: 'Morning kitchen batch',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-6',
+      category_id: 'cat-spices',
+      name: 'Dates (Khajoor)',
+      quantity: 20,
+      unit: 'kg',
+      in_stock: true,
+      notes: 'Packed with Sehri kits',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-7',
+      category_id: 'cat-packing',
+      name: 'Meal Foil Containers',
+      quantity: 650,
+      unit: 'unit',
+      in_stock: true,
+      notes: '750ml rectangular boxes',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+    {
+      id: 'inv-8',
+      category_id: 'cat-packing',
+      name: 'Water Bottles (500ml)',
+      quantity: 0,
+      unit: 'unit',
+      in_stock: false,
+      notes: 'Reorder 25 cases',
+      created_at: createdBase,
+      updated_at: createdBase,
+    },
+  ];
+
   return {
     hostels,
     users: enrichedUsers,
@@ -698,5 +799,7 @@ export function createInitialSeedData() {
     daily_dispatches,
     app_settings,
     deletion_requests,
+    inventory_categories,
+    inventory_items,
   };
 }

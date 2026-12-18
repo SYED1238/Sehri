@@ -4,6 +4,7 @@ import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supaba
 const STORAGE_KEY = 'markaz_sehri_db_v1';
 const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
 const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
+const FALLBACK_INVENTORY_KEY = 'markaz_sehri_inventory_fallback_v1';
 const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
 const DATA_EVENT = 'markaz:data-changed';
 const CHANNEL_NAME = 'markaz_sehri_sync';
@@ -21,6 +22,10 @@ const ADMIN_SETTINGS_COLUMNS =
   'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,buffer_percentage,rider_pin,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
 const DELETION_REQUEST_COLUMNS =
   'id,email,phone,status,requested_at,processed_at,processed_by,purged_user_found';
+const INVENTORY_CATEGORY_COLUMNS = 'id,name,created_at';
+const INVENTORY_ITEM_COLUMNS =
+  'id,category_id,name,quantity,unit,in_stock,notes,created_at,updated_at';
+const VALID_INVENTORY_UNITS = ['kg', 'unit', 'liter', 'packet', 'box', 'g', 'ml'];
 
 const STALE_SYNC_MS = 30_000;
 const HOSTELS_CACHE_TTL_MS = 5 * 60_000;
@@ -49,6 +54,7 @@ let visibilityListenerAttached = false;
 let backendState = {
   mode: isSupabaseConfigured() ? 'checking' : 'local_fallback', // 'checking' | 'supabase' | 'local_fallback'
   schemaReady: false,
+  inventorySchemaReady: true,
   googleOAuthEnabled: null,
   lastError: null,
   hydrating: false,
@@ -60,6 +66,8 @@ let remoteCache = {
   availability_overrides: [],
   daily_dispatches: [],
   deletion_requests: [],
+  inventory_categories: [],
+  inventory_items: [],
   app_settings: createInitialSeedData().app_settings,
   riderSnapshot: {
     currentRamadanDay: 14,
@@ -174,6 +182,71 @@ function writeFallbackDeletionRequests(items) {
   }
 }
 
+function normalizeInventoryQuantity(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+function normalizeInventoryUnit(unit) {
+  const clean = String(unit || 'kg').trim().toLowerCase();
+  return VALID_INVENTORY_UNITS.includes(clean) ? clean : 'kg';
+}
+
+function normalizeInventoryItemRow(row) {
+  return {
+    ...row,
+    quantity: normalizeInventoryQuantity(row.quantity),
+    unit: normalizeInventoryUnit(row.unit),
+    in_stock: row.in_stock !== false,
+    notes: String(row.notes || ''),
+  };
+}
+
+function readFallbackInventory() {
+  const seed = createInitialSeedData();
+  const seedPayload = {
+    inventory_categories: seed.inventory_categories || [],
+    inventory_items: (seed.inventory_items || []).map(normalizeInventoryItemRow),
+  };
+  if (typeof window === 'undefined') return seedPayload;
+  try {
+    const raw = window.localStorage.getItem(FALLBACK_INVENTORY_KEY);
+    if (!raw) {
+      window.localStorage.setItem(FALLBACK_INVENTORY_KEY, JSON.stringify(seedPayload));
+      return seedPayload;
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      inventory_categories: Array.isArray(parsed?.inventory_categories)
+        ? parsed.inventory_categories
+        : seedPayload.inventory_categories,
+      inventory_items: Array.isArray(parsed?.inventory_items)
+        ? parsed.inventory_items.map(normalizeInventoryItemRow)
+        : seedPayload.inventory_items,
+    };
+  } catch {
+    return seedPayload;
+  }
+}
+
+function writeFallbackInventory({ inventory_categories, inventory_items }) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      FALLBACK_INVENTORY_KEY,
+      JSON.stringify({
+        inventory_categories: Array.isArray(inventory_categories) ? inventory_categories : [],
+        inventory_items: Array.isArray(inventory_items)
+          ? inventory_items.map(normalizeInventoryItemRow)
+          : [],
+      })
+    );
+  } catch {
+    // ignore storage quota
+  }
+}
+
 const STUDENT_DETAIL_FIELDS = [
   'gender',
   'college',
@@ -266,6 +339,14 @@ function readLocalDb() {
     }
     if (!Array.isArray(parsed.deletion_requests)) {
       parsed.deletion_requests = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.inventory_categories)) {
+      parsed.inventory_categories = seedData.inventory_categories || [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.inventory_items)) {
+      parsed.inventory_items = (seedData.inventory_items || []).map(normalizeInventoryItemRow);
       migrated = true;
     }
     if (migrated) {
@@ -533,6 +614,29 @@ async function flushScopedRealtimeSync() {
       }
     }
 
+    if (scopes.has('inventory') && nextCache.isAdminVerified && backendState.inventorySchemaReady) {
+      const [catRes, itemRes] = await Promise.all([
+        supabase
+          .from('inventory_categories')
+          .select(INVENTORY_CATEGORY_COLUMNS)
+          .order('created_at', { ascending: true })
+          .limit(200),
+        supabase
+          .from('inventory_items')
+          .select(INVENTORY_ITEM_COLUMNS)
+          .order('name', { ascending: true })
+          .limit(1000),
+      ]);
+      if (!catRes.error && Array.isArray(catRes.data)) {
+        nextCache.inventory_categories = catRes.data;
+        changed = true;
+      }
+      if (!itemRes.error && Array.isArray(itemRes.data)) {
+        nextCache.inventory_items = itemRes.data.map(normalizeInventoryItemRow);
+        changed = true;
+      }
+    }
+
     if (changed) {
       remoteCache = nextCache;
       lastSyncedAt = Date.now();
@@ -582,6 +686,12 @@ function syncRealtimeSubscriptions() {
           scheduleRealtimeSync('settings');
         }
       )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_categories' }, () => {
+        scheduleRealtimeSync('inventory');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, () => {
+        scheduleRealtimeSync('inventory');
+      })
       .subscribe();
   } else if (hasRider) {
     realtimeChannel = supabase
@@ -772,21 +882,32 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
 
     if (session?.user) {
       if (isAdmin) {
-        const [usersRes, ovrRes, dispRes, settingsRes, delRes] = await Promise.all([
-          supabase
-            .from('users')
-            .select(USER_COLUMNS)
-            .order('created_at', { ascending: false })
-            .limit(2000),
-          supabase.from('availability_overrides').select(OVERRIDE_COLUMNS).limit(10000),
-          supabase.from('daily_dispatches').select(DISPATCH_COLUMNS).limit(1000),
-          supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
-          supabase
-            .from('deletion_requests')
-            .select(DELETION_REQUEST_COLUMNS)
-            .order('requested_at', { ascending: false })
-            .limit(500),
-        ]);
+        const [usersRes, ovrRes, dispRes, settingsRes, delRes, invCatRes, invItemRes] =
+          await Promise.all([
+            supabase
+              .from('users')
+              .select(USER_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(2000),
+            supabase.from('availability_overrides').select(OVERRIDE_COLUMNS).limit(10000),
+            supabase.from('daily_dispatches').select(DISPATCH_COLUMNS).limit(1000),
+            supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
+            supabase
+              .from('deletion_requests')
+              .select(DELETION_REQUEST_COLUMNS)
+              .order('requested_at', { ascending: false })
+              .limit(500),
+            supabase
+              .from('inventory_categories')
+              .select(INVENTORY_CATEGORY_COLUMNS)
+              .order('created_at', { ascending: true })
+              .limit(200),
+            supabase
+              .from('inventory_items')
+              .select(INVENTORY_ITEM_COLUMNS)
+              .order('name', { ascending: true })
+              .limit(1000),
+          ]);
         if (!usersRes.error && Array.isArray(usersRes.data)) nextCache.users = usersRes.data;
         if (!ovrRes.error && Array.isArray(ovrRes.data)) {
           nextCache.availability_overrides = ovrRes.data;
@@ -806,9 +927,29 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         } else {
           nextCache.deletion_requests = readFallbackDeletionRequests();
         }
+        if (
+          !invCatRes.error &&
+          !invItemRes.error &&
+          Array.isArray(invCatRes.data) &&
+          Array.isArray(invItemRes.data)
+        ) {
+          nextCache.inventory_categories = invCatRes.data;
+          nextCache.inventory_items = invItemRes.data.map(normalizeInventoryItemRow);
+          backendState.inventorySchemaReady = true;
+        } else if (
+          isMissingRelationError(invCatRes.error, 'inventory_categories') ||
+          isMissingRelationError(invItemRes.error, 'inventory_items')
+        ) {
+          const fallbackInv = readFallbackInventory();
+          nextCache.inventory_categories = fallbackInv.inventory_categories;
+          nextCache.inventory_items = fallbackInv.inventory_items;
+          backendState.inventorySchemaReady = false;
+        }
       } else {
         nextCache.users = linkedUser ? [linkedUser] : [];
         nextCache.deletion_requests = [];
+        nextCache.inventory_categories = [];
+        nextCache.inventory_items = [];
 
         if (linkedUser && linkedUser.status === 'approved') {
           const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
@@ -843,6 +984,8 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       nextCache.availability_overrides = [];
       nextCache.daily_dispatches = [];
       nextCache.deletion_requests = [];
+      nextCache.inventory_categories = [];
+      nextCache.inventory_items = [];
     }
 
     const activeRiderPin = getStoredRiderSessionPin();
@@ -860,6 +1003,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     backendState = {
       mode: 'supabase',
       schemaReady: true,
+      inventorySchemaReady: backendState.inventorySchemaReady,
       googleOAuthEnabled: googleEnabled,
       lastError: null,
       hydrating: false,
@@ -2555,4 +2699,389 @@ export function getReadyDispatchesForRider() {
     completedCount,
     totalApprovedHostels: approvedHostels.length,
   };
+}
+
+// ============================================================================
+// ADMIN KITCHEN INVENTORY (CATEGORIES & ITEMS)
+// ============================================================================
+
+export function isInventorySchemaReady() {
+  return !isUsingLiveSupabase() || Boolean(backendState.inventorySchemaReady);
+}
+
+export function getInventoryCategories() {
+  const { inventory_categories = [] } = getActiveDb();
+  return [...inventory_categories];
+}
+
+export function getInventoryItems({ categoryId, inStock } = {}) {
+  const { inventory_items = [] } = getActiveDb();
+  return inventory_items
+    .map(normalizeInventoryItemRow)
+    .filter((item) => {
+      if (categoryId && item.category_id !== categoryId) return false;
+      if (inStock !== undefined && Boolean(item.in_stock) !== Boolean(inStock)) return false;
+      return true;
+    });
+}
+
+function mutateRemoteInventoryFallback(updater) {
+  const current = {
+    inventory_categories: remoteCache.inventory_categories || [],
+    inventory_items: remoteCache.inventory_items || [],
+  };
+  const next = updater(current);
+  writeFallbackInventory(next);
+  remoteCache = {
+    ...remoteCache,
+    inventory_categories: next.inventory_categories,
+    inventory_items: next.inventory_items,
+  };
+  emitDataChange();
+  return next;
+}
+
+export async function createInventoryCategory({ name }) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    throw new Error('Please enter a category name.');
+  }
+
+  const existingCats = getInventoryCategories();
+  const duplicate = existingCats.find(
+    (c) => String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`Category "${duplicate.name}" already exists.`);
+  }
+
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const { data, error } = await supabase
+      .from('inventory_categories')
+      .insert({ name: cleanName })
+      .select(INVENTORY_CATEGORY_COLUMNS)
+      .single();
+
+    if (!error && data) {
+      remoteCache = {
+        ...remoteCache,
+        inventory_categories: [...remoteCache.inventory_categories, data],
+      };
+      emitDataChange();
+      return data;
+    }
+
+    if (!isMissingRelationError(error, 'inventory_categories')) {
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  const newCat = {
+    id: generateId('cat'),
+    name: cleanName,
+    created_at: new Date().toISOString(),
+  };
+
+  if (isUsingLiveSupabase()) {
+    mutateRemoteInventoryFallback((cur) => ({
+      ...cur,
+      inventory_categories: [...cur.inventory_categories, newCat],
+    }));
+    return newCat;
+  }
+
+  const db = readLocalDb();
+  writeLocalDb({
+    ...db,
+    inventory_categories: [...(db.inventory_categories || []), newCat],
+  });
+  return newCat;
+}
+
+export async function updateInventoryCategory(id, { name }) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    throw new Error('Category name cannot be empty.');
+  }
+
+  const existingCats = getInventoryCategories();
+  const duplicate = existingCats.find(
+    (c) => c.id !== id && String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`Category "${duplicate.name}" already exists.`);
+  }
+
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const { data, error } = await supabase
+      .from('inventory_categories')
+      .update({ name: cleanName })
+      .eq('id', id)
+      .select(INVENTORY_CATEGORY_COLUMNS)
+      .single();
+
+    if (!error && data) {
+      remoteCache = {
+        ...remoteCache,
+        inventory_categories: remoteCache.inventory_categories.map((c) => (c.id === id ? data : c)),
+      };
+      emitDataChange();
+      return data;
+    }
+
+    if (!isMissingRelationError(error, 'inventory_categories')) {
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  if (isUsingLiveSupabase()) {
+    let updated = null;
+    mutateRemoteInventoryFallback((cur) => ({
+      ...cur,
+      inventory_categories: cur.inventory_categories.map((c) => {
+        if (c.id !== id) return c;
+        updated = { ...c, name: cleanName };
+        return updated;
+      }),
+    }));
+    return updated;
+  }
+
+  const db = readLocalDb();
+  let updated = null;
+  const nextCats = (db.inventory_categories || []).map((c) => {
+    if (c.id !== id) return c;
+    updated = { ...c, name: cleanName };
+    return updated;
+  });
+  writeLocalDb({ ...db, inventory_categories: nextCats });
+  return updated;
+}
+
+export async function deleteInventoryCategory(id) {
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const { error } = await supabase.from('inventory_categories').delete().eq('id', id);
+    if (!error) {
+      remoteCache = {
+        ...remoteCache,
+        inventory_categories: remoteCache.inventory_categories.filter((c) => c.id !== id),
+        inventory_items: remoteCache.inventory_items.filter((i) => i.category_id !== id),
+      };
+      emitDataChange();
+      return;
+    }
+    if (!isMissingRelationError(error, 'inventory_categories')) {
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  if (isUsingLiveSupabase()) {
+    mutateRemoteInventoryFallback((cur) => ({
+      inventory_categories: cur.inventory_categories.filter((c) => c.id !== id),
+      inventory_items: cur.inventory_items.filter((i) => i.category_id !== id),
+    }));
+    return;
+  }
+
+  const db = readLocalDb();
+  writeLocalDb({
+    ...db,
+    inventory_categories: (db.inventory_categories || []).filter((c) => c.id !== id),
+    inventory_items: (db.inventory_items || []).filter((i) => i.category_id !== id),
+  });
+}
+
+export async function createInventoryItem({
+  category_id,
+  name,
+  quantity = 0,
+  unit = 'kg',
+  in_stock = true,
+  notes = '',
+}) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) {
+    throw new Error('Please enter an item name.');
+  }
+  if (!category_id) {
+    throw new Error('Please select or add a category.');
+  }
+
+  const payload = {
+    category_id,
+    name: cleanName,
+    quantity: normalizeInventoryQuantity(quantity),
+    unit: normalizeInventoryUnit(unit),
+    in_stock: Boolean(in_stock),
+    notes: String(notes || '').trim(),
+  };
+
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const { data, error } = await supabase
+      .from('inventory_items')
+      .insert(payload)
+      .select(INVENTORY_ITEM_COLUMNS)
+      .single();
+
+    if (!error && data) {
+      const normalized = normalizeInventoryItemRow(data);
+      remoteCache = {
+        ...remoteCache,
+        inventory_items: [...remoteCache.inventory_items, normalized],
+      };
+      emitDataChange();
+      return normalized;
+    }
+
+    if (!isMissingRelationError(error, 'inventory_items')) {
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  const newItem = normalizeInventoryItemRow({
+    id: generateId('inv'),
+    ...payload,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  if (isUsingLiveSupabase()) {
+    mutateRemoteInventoryFallback((cur) => ({
+      ...cur,
+      inventory_items: [...cur.inventory_items, newItem],
+    }));
+    return newItem;
+  }
+
+  const db = readLocalDb();
+  writeLocalDb({
+    ...db,
+    inventory_items: [...(db.inventory_items || []), newItem],
+  });
+  return newItem;
+}
+
+export async function updateInventoryItem(id, updates) {
+  const cleaned = {
+    ...(updates.category_id !== undefined ? { category_id: updates.category_id } : {}),
+    ...(updates.name !== undefined ? { name: String(updates.name || '').trim() } : {}),
+    ...(updates.quantity !== undefined ? { quantity: normalizeInventoryQuantity(updates.quantity) } : {}),
+    ...(updates.unit !== undefined ? { unit: normalizeInventoryUnit(updates.unit) } : {}),
+    ...(updates.in_stock !== undefined ? { in_stock: Boolean(updates.in_stock) } : {}),
+    ...(updates.notes !== undefined ? { notes: String(updates.notes || '').trim() } : {}),
+  };
+
+  if (cleaned.name !== undefined && !cleaned.name) {
+    throw new Error('Item name cannot be empty.');
+  }
+
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const prevItems = remoteCache.inventory_items;
+    const nowIso = new Date().toISOString();
+    remoteCache = {
+      ...remoteCache,
+      inventory_items: prevItems.map((item) =>
+        item.id === id ? normalizeInventoryItemRow({ ...item, ...cleaned, updated_at: nowIso }) : item
+      ),
+    };
+    emitDataChange();
+
+    const { data, error } = await supabase
+      .from('inventory_items')
+      .update({ ...cleaned, updated_at: nowIso })
+      .eq('id', id)
+      .select(INVENTORY_ITEM_COLUMNS)
+      .single();
+
+    if (!error && data) {
+      const normalized = normalizeInventoryItemRow(data);
+      remoteCache = {
+        ...remoteCache,
+        inventory_items: remoteCache.inventory_items.map((item) =>
+          item.id === id ? normalized : item
+        ),
+      };
+      emitDataChange();
+      return normalized;
+    }
+
+    if (error && !isMissingRelationError(error, 'inventory_items')) {
+      remoteCache = { ...remoteCache, inventory_items: prevItems };
+      emitDataChange();
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (isUsingLiveSupabase()) {
+    let updated = null;
+    mutateRemoteInventoryFallback((cur) => ({
+      ...cur,
+      inventory_items: cur.inventory_items.map((item) => {
+        if (item.id !== id) return item;
+        updated = normalizeInventoryItemRow({ ...item, ...cleaned, updated_at: nowIso });
+        return updated;
+      }),
+    }));
+    return updated;
+  }
+
+  const db = readLocalDb();
+  let updated = null;
+  const nextItems = (db.inventory_items || []).map((item) => {
+    if (item.id !== id) return item;
+    updated = normalizeInventoryItemRow({ ...item, ...cleaned, updated_at: nowIso });
+    return updated;
+  });
+  writeLocalDb({ ...db, inventory_items: nextItems });
+  return updated;
+}
+
+export async function setInventoryItemStock(id, inStock) {
+  return updateInventoryItem(id, { in_stock: Boolean(inStock) });
+}
+
+export async function adjustInventoryItemQuantity(id, delta) {
+  const existing = getInventoryItems().find((i) => i.id === id);
+  if (!existing) return null;
+  const nextQty = normalizeInventoryQuantity(Math.max(0, (Number(existing.quantity) || 0) + delta));
+  return updateInventoryItem(id, { quantity: nextQty });
+}
+
+export async function deleteInventoryItem(id) {
+  if (isUsingLiveSupabase() && backendState.inventorySchemaReady) {
+    const { error } = await supabase.from('inventory_items').delete().eq('id', id);
+    if (!error) {
+      remoteCache = {
+        ...remoteCache,
+        inventory_items: remoteCache.inventory_items.filter((i) => i.id !== id),
+      };
+      emitDataChange();
+      return;
+    }
+    if (!isMissingRelationError(error, 'inventory_items')) {
+      throw error;
+    }
+    backendState = { ...backendState, inventorySchemaReady: false };
+  }
+
+  if (isUsingLiveSupabase()) {
+    mutateRemoteInventoryFallback((cur) => ({
+      ...cur,
+      inventory_items: cur.inventory_items.filter((i) => i.id !== id),
+    }));
+    return;
+  }
+
+  const db = readLocalDb();
+  writeLocalDb({
+    ...db,
+    inventory_items: (db.inventory_items || []).filter((i) => i.id !== id),
+  });
 }
