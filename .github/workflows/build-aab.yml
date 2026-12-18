@@ -67,9 +67,15 @@ jobs:
       - name: Decode upload keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.ANDROID_KEYSTORE_ALIAS }}
         run: |
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${{ github.workspace }}/android-twa/upload-keystore.jks"
-          test -s "${{ github.workspace }}/android-twa/upload-keystore.jks"
+          KS_PATH="${{ github.workspace }}/android-twa/upload-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_PATH"
+          KS_BYTES=$(wc -c < "$KS_PATH")
+          echo "Decoded keystore size: $KS_BYTES bytes"
+          test -s "$KS_PATH"
+          keytool -list -keystore "$KS_PATH" -storepass "$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | xargs)" -alias "$(printf '%s' "$ANDROID_KEY_ALIAS" | xargs)" >/dev/null
 
       - name: Build signed release Android App Bundle (.aab)
         working-directory: android-twa
