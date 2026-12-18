@@ -75,7 +75,11 @@ jobs:
           KS_BYTES=$(wc -c < "$KS_PATH")
           echo "Decoded keystore size: $KS_BYTES bytes"
           test -s "$KS_PATH"
-          keytool -list -keystore "$KS_PATH" -storepass "$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | xargs)" -alias "$(printf '%s' "$ANDROID_KEY_ALIAS" | xargs)" >/dev/null
+          if ! keytool -list -keystore "$KS_PATH" -storepass "$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | xargs)" -alias "$(printf '%s' "$ANDROID_KEY_ALIAS" | xargs)" >/tmp/kt.log 2>&1; then
+            echo "::error::Keystore verification failed (note: keytool errors are below):"
+            cat /tmp/kt.log
+            exit 1
+          fi
 
       - name: Build signed release Android App Bundle (.aab)
         working-directory: android-twa
