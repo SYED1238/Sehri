@@ -21,7 +21,7 @@ plugins {
 }
 
 def twaManifest = [
-    applicationId: 'in.foodbliz.sehri',
+    applicationId: 'com.markaz.sehri',
     hostName: 'sehri.foodbliz.in', // The domain being opened in the TWA.
     launchUrl: '/?app=android', // The start path for the TWA. Must be relative to the domain.
     name: 'Markaz Sehri', // The application name.
@@ -52,9 +52,9 @@ def twaManifest = [
 
 android {
     compileSdkVersion 36
-    namespace "in.foodbliz.sehri"
+    namespace "com.markaz.sehri"
     defaultConfig {
-        applicationId "in.foodbliz.sehri"
+        applicationId "com.markaz.sehri"
         minSdkVersion 24
         targetSdkVersion 36
         versionCode 1

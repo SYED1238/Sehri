@@ -37,7 +37,7 @@ export function PrivacyPolicyPage() {
             Markaz Sehri — Privacy Policy
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-[#5C544D] sm:text-[15.5px]">
-            <strong>Markaz Sehri</strong> (<code className="font-semibold">in.foodbliz.sehri</code>
+            <strong>Markaz Sehri</strong> (<code className="font-semibold">com.markaz.sehri</code>
             ), developed by <strong>FoodBliz</strong>, is a non-commercial Ramadan meal
             coordination platform built to help students, hostel guides, volunteer riders, and
             Markaz kitchen teams deliver pre-dawn Sehri meals without food waste.

@@ -23,7 +23,7 @@ $KeystoreFile = Join-Path $TwaPath "upload-keystore.jks"
 Write-Host "==> Markaz Sehri TWA (.aab) Builder" -ForegroundColor Cyan
 Write-Host "    Domain:     $CleanDomain"
 Write-Host "    Manifest:   $ManifestUrl"
-Write-Host "    Package ID: in.foodbliz.sehri"
+Write-Host "    Package ID: com.markaz.sehri"
 Write-Host "    Start URL:  /?app=android"
 Write-Host "    Output Dir: $TwaPath"
 Write-Host ""
@@ -48,7 +48,7 @@ try {
   if (-not (Test-Path "twa-manifest.json")) {
     Write-Host "==> Initializing Android TWA project with Bubblewrap..." -ForegroundColor Yellow
     Write-Host "    Suggested answers when prompted:" -ForegroundColor DarkGray
-    Write-Host "      Package ID:   in.foodbliz.sehri" -ForegroundColor DarkGray
+    Write-Host "      Package ID:   com.markaz.sehri" -ForegroundColor DarkGray
     Write-Host "      Start URL:    /?app=android" -ForegroundColor DarkGray
     Write-Host "      Display mode: standalone" -ForegroundColor DarkGray
     Write-Host "      Keystore:     $KeystoreFile (alias: $KeystoreAlias)" -ForegroundColor DarkGray
@@ -62,7 +62,7 @@ try {
 
   # Enforce required Play Store / TWA fields inside twa-manifest.json
   $twaJson = Get-Content "twa-manifest.json" -Raw | ConvertFrom-Json
-  $twaJson.packageId = "in.foodbliz.sehri"
+  $twaJson.packageId = "com.markaz.sehri"
   $twaJson.host = $CleanDomain
   $twaJson.startUrl = "/?app=android"
   $twaJson.display = "standalone"

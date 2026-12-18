@@ -1,5 +1,5 @@
 {
-  "packageId": "in.foodbliz.sehri",
+  "packageId": "com.markaz.sehri",
   "host": "<MY_DEPLOYED_DOMAIN>",
   "name": "Markaz Ramadan Sehri Distribution",
   "launcherName": "Markaz Sehri",

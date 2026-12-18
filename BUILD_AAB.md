@@ -8,7 +8,7 @@ This repository is pre-configured as an installable Progressive Web App (`public
 
 | Setting | Value |
 | --- | --- |
-| **Package ID** | `in.foodbliz.sehri` |
+| **Package ID** | `com.markaz.sehri` |
 | **Start URL** | `/?app=android` |
 | **Display Mode** | `standalone` |
 | **Web Manifest** | `/manifest.json` |
@@ -61,7 +61,7 @@ bubblewrap build
 ```
 
 When prompted by `bubblewrap init`:
-- **Package ID:** `in.foodbliz.sehri`
+- **Package ID:** `com.markaz.sehri`
 - **Start URL:** `/?app=android`
 - **Display mode:** `standalone`
 - **Signing Key Path / Alias:** `./upload-keystore.jks` / `markaz-sehri`
@@ -87,7 +87,7 @@ To open the TWA in true fullscreen standalone mode (no browser address bar):
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "in.foodbliz.sehri",
+      "package_name": "com.markaz.sehri",
       "sha256_cert_fingerprints": [
         "AA:BB:CC:DD:..."
       ]
@@ -106,5 +106,5 @@ To open the TWA in true fullscreen standalone mode (no browser address bar):
 
 In **Admin Portal (`/admin`) → Settings**:
 - **Enable Android Browser Gate** defaults to **`false`** so students and coordinators can test directly in mobile Chrome.
-- Toggle it **`true`** once your app is live on Google Play and set your **Google Play Store URL** (`https://play.google.com/store/apps/details?id=in.foodbliz.sehri`).
+- Toggle it **`true`** once your app is live on Google Play and set your **Google Play Store URL** (`https://play.google.com/store/apps/details?id=com.markaz.sehri`).
 - Android browsers will then prompt for the Play Store app, while the installed Play Store TWA (`/?app=android`), iOS Safari (`Add to Home Screen`), desktop browsers, and dev previews (`?preview=true`) continue opening normally.
