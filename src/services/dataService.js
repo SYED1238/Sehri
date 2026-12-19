@@ -1,8 +1,11 @@
 import { createInitialSeedData } from '../data/seedData.js';
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
 import {
+  getCurrentIstCycleDate,
   getLastDispatchRenewalMs,
   isDispatchRenewed,
+  normalizeDispatchStatus,
+  normalizeMobileNumber,
   resolveEffectiveDispatch,
 } from '../utils/dateUtils.js';
 
@@ -16,13 +19,11 @@ import {
 } from '../utils/hostelUtils.js';
 
 const STORAGE_KEY = 'markaz_sehri_db_v1';
-const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
 const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
 const FALLBACK_INVENTORY_KEY = 'markaz_sehri_inventory_fallback_v1';
 const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
 const DATA_EVENT = 'markaz:data-changed';
 const CHANNEL_NAME = 'markaz_sehri_sync';
-const RIDER_SYNC_CHANNEL_NAME = 'markaz-rider-sync';
 
 const PUBLIC_HOSTEL_COLUMNS =
   'id,name,address,landmark,parent_hostel_id,lat,lng,status,notes';
@@ -55,9 +56,15 @@ const STRUCTURED_PROFILE_FIELDS = [
 const USER_COLUMNS = `${LEGACY_USER_COLUMNS},${STRUCTURED_PROFILE_FIELDS.join(',')}`;
 const OVERRIDE_COLUMNS = 'id,user_id,ramadan_day,is_available,requested_count';
 const DISPATCH_COLUMNS =
-  'id,ramadan_day,hostel_id,status,marked_ready_at,completed_at,meal_count_snapshot';
+  'id,ramadan_day,cycle_date,cycle_started_at,cycle_closed_at,hostel_id,status,marked_ready_at,claimed_at,delivered_at,completed_at,snapshot_locked_at,assigned_rider_id,assigned_rider_profile_id,meal_count_snapshot';
+const RIDER_PROFILE_COLUMNS =
+  'id,user_id,full_name,email,mobile_number,profile_photo_url,address,status,status_reason,registered_at,approved_at,approved_by,rejected_at,suspended_at,updated_at';
+const RIDER_AUDIT_COLUMNS =
+  'id,rider_profile_id,rider_user_id,previous_status,new_status,reason,acted_by_user_id,acted_by_email,created_at';
+const DISPATCH_AUDIT_COLUMNS =
+  'id,dispatch_id,ramadan_day,cycle_date,hostel_id,event_type,previous_status,new_status,previous_rider_id,new_rider_id,meal_count_snapshot,actor_user_id,actor_role,reason,created_at';
 const ADMIN_SETTINGS_COLUMNS =
-  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,delivery_start_time,dispatch_reset_time,buffer_percentage,rider_pin,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
+  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,delivery_start_time,dispatch_reset_time,buffer_percentage,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
 const DELETION_REQUEST_COLUMNS =
   'id,email,phone,status,requested_at,processed_at,processed_by,purged_user_found';
 const INVENTORY_CATEGORY_COLUMNS = 'id,name,created_at';
@@ -86,7 +93,10 @@ const RECIPIENT_CACHE_PREFIX = 'markaz_sehri_cache_v1_recipient_';
 const listeners = new Set();
 let broadcastChannel = null;
 let realtimeChannel = null;
-let riderBroadcastChannel = null;
+let realtimeOpsChannel = null;
+let realtimeAdminOpsChannel = null;
+let realtimeRiderStatusChannel = null;
+let realtimeStudentHostelChannel = null;
 let realtimeScopeKey = '';
 let realtimeDebounceTimer = null;
 let realtimeHiddenDisconnectTimer = null;
@@ -292,13 +302,34 @@ let remoteCache = {
   myGroupState: { ...EMPTY_GROUP_STATE },
   availability_overrides: [],
   daily_dispatches: [],
+  rider_profiles: [],
+  rider_status_audit_logs: [],
+  dispatch_audit_logs: [],
+  cycleHistory: [],
+  dispatchCycleInfo: {
+    currentRamadanDay: 14,
+    currentCycleDate: null,
+    currentCycleStartedAt: null,
+    dispatchResetTime: '06:00',
+  },
   deletion_requests: [],
   inventory_categories: [],
   inventory_items: [],
   app_settings: createInitialSeedData().app_settings,
+  myRiderAuthMeta: null,
+  myRiderProfile: null,
   riderSnapshot: {
+    rider: null,
     currentRamadanDay: 14,
     ramadanStartDate: '2026-12-04',
+    deliveryStartTime: '03:30',
+    dispatchResetTime: '06:00',
+    cycleDate: null,
+    cycleStartedAt: null,
+    announcement: '',
+    availableDispatches: [],
+    activeDeliveries: [],
+    deliveredToday: [],
     readyItems: [],
     totalPackagesReady: 0,
     completedCount: 0,
@@ -313,12 +344,21 @@ if (typeof window !== 'undefined') {
   if ('BroadcastChannel' in window) {
     broadcastChannel = new BroadcastChannel(CHANNEL_NAME);
     broadcastChannel.onmessage = (event) => {
-      if (event?.data?.type === 'rider_sync' && getStoredRiderSessionPin()) {
-        scheduleRealtimeSync('rider');
+      if (event?.data?.type === 'dispatch_sync' && isUsingLiveSupabase()) {
+        if (remoteCache.isAdminVerified) scheduleRealtimeSync('admin_dispatches');
+        if (remoteCache.myRiderProfile?.status === 'approved') scheduleRealtimeSync('rider_dispatches');
+        if (remoteCache.users?.[0]?.status === 'approved' && remoteCache.users[0]?.hostel_id) {
+          scheduleRealtimeSync('student_dispatch');
+        }
+        return;
+      }
+      if (event?.data?.type === 'rider_profile_sync' && isUsingLiveSupabase()) {
+        if (remoteCache.isAdminVerified) scheduleRealtimeSync('admin_riders');
+        if (remoteCache.currentAuthUserId) scheduleRealtimeSync('rider_profile');
         return;
       }
       if (event?.data?.type === 'settings_sync' && isUsingLiveSupabase()) {
-        scheduleRealtimeSync(getStoredRiderSessionPin() ? 'rider' : 'settings');
+        scheduleRealtimeSync('settings');
         return;
       }
       notifyListenersOnly();
@@ -677,6 +717,26 @@ function readLocalDb() {
       parsed.group_join_requests = [];
       migrated = true;
     }
+    if (!Array.isArray(parsed.rider_profiles)) {
+      parsed.rider_profiles = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.rider_status_audit_logs)) {
+      parsed.rider_status_audit_logs = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.dispatch_audit_logs)) {
+      parsed.dispatch_audit_logs = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.dispatch_cycle_resets)) {
+      parsed.dispatch_cycle_resets = [];
+      migrated = true;
+    }
+    if ('rider_pin' in parsed.app_settings) {
+      delete parsed.app_settings.rider_pin;
+      migrated = true;
+    }
     if (migrated) {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
     }
@@ -711,27 +771,6 @@ export function getBackendStatus() {
   return { ...backendState, configured: isSupabaseConfigured() };
 }
 
-export function getStoredRiderSessionPin() {
-  if (typeof window === 'undefined') return '';
-  return window.sessionStorage.getItem(RIDER_PIN_STORAGE_KEY) || '';
-}
-
-export function setStoredRiderSessionPin(pin) {
-  if (typeof window === 'undefined') return;
-  try {
-    if (pin) {
-      window.sessionStorage.setItem(RIDER_PIN_STORAGE_KEY, String(pin));
-    } else {
-      window.sessionStorage.removeItem(RIDER_PIN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-  if (backendState.schemaReady) {
-    syncRealtimeSubscriptions();
-  }
-}
-
 export function markAuthBootstrapActive() {
   authBootstrapActive = true;
 }
@@ -761,7 +800,9 @@ function applyPublicConfigToSettings(prevSettings, publicCfg = {}) {
 
 function applyRiderPayload(prevCache, rd) {
   if (!rd) return prevCache;
-  const readyItems = Array.isArray(rd.readyItems) ? rd.readyItems : [];
+  const availableDispatches = Array.isArray(rd.availableDispatches) ? rd.availableDispatches : [];
+  const activeDeliveries = Array.isArray(rd.activeDeliveries) ? rd.activeDeliveries : [];
+  const deliveredToday = Array.isArray(rd.deliveredToday) ? rd.deliveredToday : [];
   const nextSettings = {
     ...prevCache.app_settings,
     ...(rd.announcement !== undefined ? { announcement: rd.announcement || '' } : {}),
@@ -771,17 +812,49 @@ function applyRiderPayload(prevCache, rd) {
   return {
     ...prevCache,
     app_settings: nextSettings,
+    myRiderProfile: rd.rider
+      ? { ...(prevCache.myRiderProfile || {}), ...rd.rider }
+      : prevCache.myRiderProfile,
     riderSnapshot: {
+      rider: rd.rider || prevCache.myRiderProfile || null,
       currentRamadanDay: Number(rd.currentRamadanDay) || nextSettings.current_ramadan_day,
       ramadanStartDate: rd.ramadanStartDate || nextSettings.ramadan_start_date,
       deliveryStartTime: rd.deliveryStartTime || nextSettings.delivery_start_time || '03:30',
       dispatchResetTime: rd.dispatchResetTime || nextSettings.dispatch_reset_time || '06:00',
-      lastRenewalAt: rd.lastRenewalAt || null,
-      readyItems,
-      totalPackagesReady: readyItems.reduce((sum, i) => sum + (Number(i.packagesCount) || 0), 0),
-      completedCount: Number(rd.completedCount) || 0,
+      cycleDate: rd.cycleDate || null,
+      cycleStartedAt: rd.cycleStartedAt || null,
+      announcement: rd.announcement || '',
+      availableDispatches,
+      activeDeliveries,
+      deliveredToday,
+      readyItems: availableDispatches,
+      totalPackagesReady: availableDispatches.reduce(
+        (sum, i) => sum + (Number(i.packagesCount) || 0),
+        0
+      ),
+      completedCount: deliveredToday.length,
       totalApprovedHostels: Number(rd.totalApprovedHostels) || 0,
     },
+  };
+}
+
+function emptyRiderSnapshot(prevSettings = {}) {
+  return {
+    rider: null,
+    currentRamadanDay: Number(prevSettings.current_ramadan_day) || 14,
+    ramadanStartDate: prevSettings.ramadan_start_date || '2026-12-04',
+    deliveryStartTime: prevSettings.delivery_start_time || '03:30',
+    dispatchResetTime: prevSettings.dispatch_reset_time || '06:00',
+    cycleDate: null,
+    cycleStartedAt: null,
+    announcement: prevSettings.announcement || '',
+    availableDispatches: [],
+    activeDeliveries: [],
+    deliveredToday: [],
+    readyItems: [],
+    totalPackagesReady: 0,
+    completedCount: 0,
+    totalApprovedHostels: 0,
   };
 }
 
@@ -814,27 +887,6 @@ async function checkGoogleProviderSetting() {
   return googleCheckPromise;
 }
 
-async function broadcastSyncSignal(eventName) {
-  if (!supabase || !isUsingLiveSupabase()) return;
-  let tempChannel = null;
-  try {
-    const ch = riderBroadcastChannel || supabase.channel(RIDER_SYNC_CHANNEL_NAME);
-    if (!riderBroadcastChannel) tempChannel = ch;
-    const payload = { ts: Date.now() };
-    if (ch.state === 'joined') {
-      await ch.send({ type: 'broadcast', event: eventName, payload });
-    } else if (typeof ch.httpSend === 'function') {
-      await ch.httpSend(eventName, payload);
-    }
-  } catch {
-    // non-fatal; postgres_changes + visibility sync remain active
-  } finally {
-    if (tempChannel) {
-      void supabase.removeChannel(tempChannel);
-    }
-  }
-}
-
 export function teardownRealtimeSubscriptions() {
   if (realtimeDebounceTimer) {
     clearTimeout(realtimeDebounceTimer);
@@ -846,16 +898,22 @@ export function teardownRealtimeSubscriptions() {
   }
   pendingRealtimeScopes.clear();
   realtimeScopeKey = '';
-  if (supabase && realtimeChannel) {
-    const ch = realtimeChannel;
-    realtimeChannel = null;
-    void supabase.removeChannel(ch);
-  }
-  if (supabase && riderBroadcastChannel) {
-    const ch = riderBroadcastChannel;
-    riderBroadcastChannel = null;
-    void supabase.removeChannel(ch);
-  }
+  if (!supabase) return;
+  const channels = [
+    realtimeChannel,
+    realtimeOpsChannel,
+    realtimeAdminOpsChannel,
+    realtimeRiderStatusChannel,
+    realtimeStudentHostelChannel,
+  ];
+  realtimeChannel = null;
+  realtimeOpsChannel = null;
+  realtimeAdminOpsChannel = null;
+  realtimeRiderStatusChannel = null;
+  realtimeStudentHostelChannel = null;
+  channels.forEach((ch) => {
+    if (ch) void supabase.removeChannel(ch);
+  });
 }
 
 function scheduleRealtimeSync(scope) {
@@ -888,14 +946,68 @@ async function flushScopedRealtimeSync() {
     let nextCache = { ...remoteCache };
     let changed = false;
 
-    const activeRiderPin = getStoredRiderSessionPin();
-    if (scopes.has('rider') && activeRiderPin) {
-      const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
+    if (scopes.has('rider_profile') && nextCache.currentAuthUserId) {
+      const rpRes = await supabase.rpc('get_my_rider_profile');
+      if (!rpRes.error && rpRes.data) {
+        nextCache.myRiderAuthMeta = {
+          auth_user_id: rpRes.data.auth_user_id,
+          auth_email: rpRes.data.auth_email,
+          google_name: rpRes.data.google_name || '',
+          google_avatar_url: rpRes.data.google_avatar_url || '',
+        };
+        nextCache.myRiderProfile = rpRes.data.profile || null;
+        if (nextCache.myRiderProfile?.status !== 'approved') {
+          nextCache.riderSnapshot = emptyRiderSnapshot(nextCache.app_settings);
+        } else {
+          scopes.add('rider_dispatches');
+        }
+        changed = true;
+      }
+    }
+
+    if (scopes.has('rider_dispatches') && nextCache.currentAuthUserId && nextCache.myRiderProfile?.status === 'approved') {
+      const riderRes = await supabase.rpc('rider_get_dispatches');
       if (!riderRes.error && riderRes.data) {
         nextCache = applyRiderPayload(nextCache, riderRes.data);
         changed = true;
-      } else if (riderRes.error && String(riderRes.error.code || '') === '28000') {
-        setStoredRiderSessionPin('');
+      } else if (riderRes.error && String(riderRes.error.code || '') === '42501') {
+        const rpRes = await supabase.rpc('get_my_rider_profile');
+        if (!rpRes.error && rpRes.data) {
+          nextCache.myRiderProfile = rpRes.data.profile || null;
+        }
+        nextCache.riderSnapshot = emptyRiderSnapshot(nextCache.app_settings);
+        changed = true;
+      }
+    }
+
+    if (scopes.has('student_dispatch') && nextCache.currentAuthUserId && !nextCache.isAdminVerified) {
+      const dispRes = await supabase.rpc('get_my_hostel_dispatch_status');
+      if (!dispRes.error && dispRes.data) {
+        nextCache.daily_dispatches = [dispRes.data];
+        changed = true;
+      }
+    }
+
+    if (scopes.has('admin_riders') && nextCache.isAdminVerified) {
+      const [ridersRes, rAuditRes] = await Promise.all([
+        supabase
+          .from('rider_profiles')
+          .select(RIDER_PROFILE_COLUMNS)
+          .order('registered_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('rider_status_audit_logs')
+          .select(RIDER_AUDIT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+      ]);
+      if (!ridersRes.error && Array.isArray(ridersRes.data)) {
+        nextCache.rider_profiles = ridersRes.data;
+        changed = true;
+      }
+      if (!rAuditRes.error && Array.isArray(rAuditRes.data)) {
+        nextCache.rider_status_audit_logs = rAuditRes.data;
+        changed = true;
       }
     }
 
@@ -1009,24 +1121,39 @@ async function flushScopedRealtimeSync() {
       }
     }
 
-    if (scopes.has('dispatches') && nextCache.isAdminVerified) {
-      const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
-      const minDay = Math.max(1, currentDay - 1);
-      const dispRes = await fetchAllPages(
-        (from, to) =>
-          supabase
-            .from('daily_dispatches')
-            .select(DISPATCH_COLUMNS)
-            .gte('ramadan_day', minDay)
-            .order('ramadan_day', { ascending: false })
-            .order('hostel_id', { ascending: true })
-            .range(from, to),
-        1000,
-        2000
-      );
-      if (!dispRes.error && Array.isArray(dispRes.data)) {
-        const historical = nextCache.daily_dispatches.filter((d) => Number(d.ramadan_day) < minDay);
-        nextCache.daily_dispatches = [...historical, ...dispRes.data];
+    if ((scopes.has('dispatches') || scopes.has('admin_dispatches')) && nextCache.isAdminVerified) {
+      const [boardRes, dAuditRes] = await Promise.all([
+        supabase.rpc('admin_get_dispatch_board', {
+          p_ramadan_day: null,
+          p_cycle_date: null,
+        }),
+        supabase
+          .from('dispatch_audit_logs')
+          .select(DISPATCH_AUDIT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+      ]);
+      if (!boardRes.error && boardRes.data) {
+        const boardRows = Array.isArray(boardRes.data.dispatches) ? boardRes.data.dispatches : [];
+        const targetDay = Number(boardRes.data.target_ramadan_day);
+        const targetCycle = String(boardRes.data.target_cycle_date || '');
+        const kept = nextCache.daily_dispatches.filter(
+          (d) => !(Number(d.ramadan_day) === targetDay && String(d.cycle_date || '') === targetCycle)
+        );
+        nextCache.daily_dispatches = [...kept, ...boardRows];
+        nextCache.cycleHistory = Array.isArray(boardRes.data.cycle_history)
+          ? boardRes.data.cycle_history
+          : nextCache.cycleHistory;
+        nextCache.dispatchCycleInfo = {
+          currentRamadanDay: Number(boardRes.data.current_ramadan_day) || nextCache.app_settings.current_ramadan_day,
+          currentCycleDate: boardRes.data.current_cycle_date || null,
+          currentCycleStartedAt: boardRes.data.current_cycle_started_at || null,
+          dispatchResetTime: boardRes.data.dispatch_reset_time || nextCache.app_settings.dispatch_reset_time || '06:00',
+        };
+        changed = true;
+      }
+      if (!dAuditRes.error && Array.isArray(dAuditRes.data)) {
+        nextCache.dispatch_audit_logs = dAuditRes.data;
         changed = true;
       }
     }
@@ -1079,38 +1206,63 @@ async function flushScopedRealtimeSync() {
 function syncRealtimeSubscriptions() {
   if (!supabase || !backendState.schemaReady) return;
 
-  const hasRider = Boolean(getStoredRiderSessionPin());
+  const authUid = remoteCache.currentAuthUserId || '';
   const isAdmin = Boolean(remoteCache.isAdminVerified);
+  const riderStatus = remoteCache.myRiderProfile?.status || '';
+  const isApprovedRider = Boolean(authUid && riderStatus === 'approved');
+  const linkedStudent = remoteCache.users?.[0] || null;
+  const studentHostelId =
+    !isAdmin && linkedStudent?.status === 'approved' && linkedStudent?.hostel_id
+      ? String(linkedStudent.hostel_id)
+      : '';
 
-  // Free-tier scale guard:
-  // ONLY Admins and active Riders hold Realtime WebSockets (typically <15 sockets total).
-  // 500+ students/guides and anonymous visitors use 0 WebSockets + TTL cache + manual Refresh
-  // so the project stays well under Supabase Free Plan's 200 concurrent connection limit.
-  if (!isAdmin && !hasRider) {
+  // Anonymous visitors hold 0 WebSockets. Authenticated roles subscribe strictly
+  // to authorized private Broadcast topics backed by realtime.messages RLS.
+  if (!authUid) {
     teardownRealtimeSubscriptions();
     return;
   }
 
-  // Pause WebSocket if tab is already hidden
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     return;
   }
 
-  const nextScopeKey = JSON.stringify({ isAdmin, hasRider });
-  if (realtimeScopeKey === nextScopeKey && (realtimeChannel || riderBroadcastChannel)) {
+  const nextScopeKey = JSON.stringify({
+    authUid,
+    isAdmin,
+    riderStatus,
+    studentHostelId,
+  });
+  if (
+    realtimeScopeKey === nextScopeKey &&
+    (realtimeChannel || realtimeOpsChannel || realtimeAdminOpsChannel || realtimeRiderStatusChannel || realtimeStudentHostelChannel)
+  ) {
     return;
   }
 
   teardownRealtimeSubscriptions();
   realtimeScopeKey = nextScopeKey;
 
+  // Ensure Supabase Realtime socket carries the current JWT for private channels
+  try {
+    void supabase.realtime.setAuth();
+  } catch {
+    // non-fatal; auth header syncs automatically once session resolves
+  }
+
+  // Per-user private rider status channel (pending -> approved -> suspended notifications)
+  if (authUid) {
+    realtimeRiderStatusChannel = supabase
+      .channel(`rider-status:${authUid}`, { config: { private: true } })
+      .on('broadcast', { event: 'rider_status_changed' }, () => {
+        scheduleRealtimeSync('rider_profile');
+      })
+      .subscribe();
+  }
+
   if (isAdmin) {
-    // app_settings intentionally omitted (removed from supabase_realtime in migration 202612190001)
     realtimeChannel = supabase
       .channel('markaz-sehri-realtime-admin')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_dispatches' }, () => {
-        scheduleRealtimeSync('dispatches');
-      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'hostels' }, () => {
         scheduleRealtimeSync('hostels');
       })
@@ -1130,25 +1282,34 @@ function syncRealtimeSubscriptions() {
         scheduleRealtimeSync('groups');
       })
       .subscribe();
-  } else if (hasRider) {
-    realtimeChannel = supabase
-      .channel('markaz-sehri-realtime-rider')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_dispatches' }, () => {
-        scheduleRealtimeSync('rider');
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'hostels' }, () => {
-        scheduleRealtimeSync('rider');
+
+    realtimeOpsChannel = supabase
+      .channel('markaz-dispatch-ops', { config: { private: true } })
+      .on('broadcast', { event: 'dispatch_changed' }, () => {
+        scheduleRealtimeSync('admin_dispatches');
       })
       .subscribe();
 
-    // Only Riders subscribe to Broadcast; Admins send via HTTP httpSend() with 0 extra sockets
-    riderBroadcastChannel = supabase
-      .channel(RIDER_SYNC_CHANNEL_NAME)
-      .on('broadcast', { event: 'rider_sync' }, () => {
-        scheduleRealtimeSync('rider');
+    realtimeAdminOpsChannel = supabase
+      .channel('markaz-admin-ops', { config: { private: true } })
+      .on('broadcast', { event: 'rider_profiles_changed' }, () => {
+        scheduleRealtimeSync('admin_riders');
       })
-      .on('broadcast', { event: 'settings_sync' }, () => {
-        scheduleRealtimeSync('rider');
+      .subscribe();
+  } else if (isApprovedRider) {
+    realtimeOpsChannel = supabase
+      .channel('markaz-dispatch-ops', { config: { private: true } })
+      .on('broadcast', { event: 'dispatch_changed' }, () => {
+        scheduleRealtimeSync('rider_dispatches');
+      })
+      .subscribe();
+  }
+
+  if (studentHostelId) {
+    realtimeStudentHostelChannel = supabase
+      .channel(`hostel-dispatch:${studentHostelId}`, { config: { private: true } })
+      .on('broadcast', { event: 'hostel_dispatch_changed' }, () => {
+        scheduleRealtimeSync('student_dispatch');
       })
       .subscribe();
   }
@@ -1166,8 +1327,15 @@ function ensureVisibilityListener() {
         clearTimeout(realtimeDebounceTimer);
         realtimeDebounceTimer = null;
       }
-      // Disconnect Admin/Rider WebSockets after 60s hidden to preserve Free-tier slots
-      if ((realtimeChannel || riderBroadcastChannel) && !realtimeHiddenDisconnectTimer) {
+      // Disconnect idle WebSockets after 60s hidden to preserve Free-tier slots
+      if (
+        (realtimeChannel ||
+          realtimeOpsChannel ||
+          realtimeAdminOpsChannel ||
+          realtimeRiderStatusChannel ||
+          realtimeStudentHostelChannel) &&
+        !realtimeHiddenDisconnectTimer
+      ) {
         realtimeHiddenDisconnectTimer = setTimeout(() => {
           realtimeHiddenDisconnectTimer = null;
           if (document.visibilityState === 'hidden') {
@@ -1186,23 +1354,24 @@ function ensureVisibilityListener() {
     if (document.visibilityState !== 'visible' || !backendState.schemaReady) return;
 
     const hasActiveUser = Boolean(remoteCache.currentAuthUserId);
-    const hasRider = Boolean(getStoredRiderSessionPin());
     const isAdmin = Boolean(remoteCache.isAdminVerified);
+    const isApprovedRider = remoteCache.myRiderProfile?.status === 'approved';
     const staleMs = Date.now() - lastSyncedAt;
-    const staleLimit = isAdmin || hasRider ? STALE_SYNC_MS : RECIPIENT_STALE_SYNC_MS;
+    const staleLimit = isAdmin || isApprovedRider ? STALE_SYNC_MS : RECIPIENT_STALE_SYNC_MS;
 
-    // Reconnect Admin/Rider socket if it was paused during idle hidden state
-    if ((isAdmin || hasRider) && !realtimeChannel) {
+    if (
+      hasActiveUser &&
+      !realtimeChannel &&
+      !realtimeOpsChannel &&
+      !realtimeRiderStatusChannel &&
+      !realtimeStudentHostelChannel
+    ) {
       syncRealtimeSubscriptions();
     }
 
-    if (staleMs > staleLimit && (hasActiveUser || hasRider)) {
+    if (staleMs > staleLimit && hasActiveUser) {
       pendingRealtimeScopes.clear();
-      if (hasActiveUser) {
-        void refreshSupabaseData();
-      } else if (hasRider) {
-        void fetchRiderReadyDispatchesRemote(getStoredRiderSessionPin());
-      }
+      void refreshSupabaseData();
       return;
     }
 
@@ -1270,7 +1439,6 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         : Promise.resolve(authSession),
     ]);
 
-    const activeRiderPin = getStoredRiderSessionPin();
     const cachedConfigEntry = force
       ? null
       : readJsonCache(PUBLIC_CONFIG_CACHE_KEY, PUBLIC_CONFIG_CACHE_TTL_MS);
@@ -1351,6 +1519,13 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         myGroupState: { ...EMPTY_GROUP_STATE },
         availability_overrides: [],
         daily_dispatches: [],
+        rider_profiles: [],
+        rider_status_audit_logs: [],
+        dispatch_audit_logs: [],
+        cycleHistory: [],
+        myRiderAuthMeta: null,
+        myRiderProfile: null,
+        riderSnapshot: emptyRiderSnapshot(publicCfg || {}),
         deletion_requests: [],
         inventory_categories: [],
         inventory_items: [],
@@ -1363,14 +1538,6 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       }
       if (remoteCache.isAdminVerified) {
         resetAdminOnDemandTracking();
-      }
-      if (activeRiderPin) {
-        const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
-        if (!riderRes.error && riderRes.data) {
-          Object.assign(nextCache, applyRiderPayload(nextCache, riderRes.data));
-        } else if (riderRes.error && String(riderRes.error.code || '') === '28000') {
-          setStoredRiderSessionPin('');
-        }
       }
 
       remoteCache = nextCache;
@@ -1392,8 +1559,10 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     const authUid = session.user.id;
     const isAdminHint = readAdminHint(authUid);
 
-    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (0 API calls!)
-    if (!force && !isAdminHint && hasFreshPublicConfig && hasFreshPublicHostels && !activeRiderPin) {
+    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (skip when on /rider)
+    const onRiderRoute =
+      typeof window !== 'undefined' && window.location?.pathname?.startsWith('/rider');
+    if (!force && !isAdminHint && !onRiderRoute && hasFreshPublicConfig && hasFreshPublicHostels) {
       const expectedDay = Number(cachedConfigEntry.data.current_ramadan_day) || 14;
       const cachedRecipient = readRecipientBundleSnapshot(authUid, expectedDay);
       if (cachedRecipient) {
@@ -1559,7 +1728,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
 
     writeAdminHint(authUid, isAdmin);
 
-    const nextCache = {
+    let nextCache = {
       ...remoteCache,
       app_settings: applyPublicConfigToSettings(remoteCache.app_settings, publicCfg || {}),
       currentAuthUserId: authUid,
@@ -1577,7 +1746,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         hostelsRes,
         usersRes,
         ovrRes,
-        dispRes,
+        boardRes,
         settingsRes,
         delRes,
         invCatRes,
@@ -1585,6 +1754,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         grpRes,
         memRes,
         jrRes,
+        ridersRes,
+        rAuditRes,
+        dAuditRes,
       ] = await Promise.all([
         runAdminHostelSelect((cols) =>
           supabase
@@ -1605,8 +1777,6 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           1000,
           5000
         ),
-        // Scope Admin overrides to yesterday + today + upcoming days to stay lean at 500+ users;
-        // older days & full 30-day user calendars load lazily via ensureAdminDayLoaded / ensureAdminUserOverridesLoaded.
         fetchAllPages(
           (from, to) =>
             supabase
@@ -1619,18 +1789,10 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           1000,
           15000
         ),
-        fetchAllPages(
-          (from, to) =>
-            supabase
-              .from('daily_dispatches')
-              .select(DISPATCH_COLUMNS)
-              .gte('ramadan_day', minDay)
-              .order('ramadan_day', { ascending: false })
-              .order('hostel_id', { ascending: true })
-              .range(from, to),
-          1000,
-          2000
-        ),
+        supabase.rpc('admin_get_dispatch_board', {
+          p_ramadan_day: currentDay,
+          p_cycle_date: null,
+        }),
         supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
         supabase
           .from('deletion_requests')
@@ -1662,6 +1824,21 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           .select(GROUP_JOIN_REQUEST_COLUMNS)
           .order('requested_at', { ascending: false })
           .limit(1000),
+        supabase
+          .from('rider_profiles')
+          .select(RIDER_PROFILE_COLUMNS)
+          .order('registered_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('rider_status_audit_logs')
+          .select(RIDER_AUDIT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('dispatch_audit_logs')
+          .select(DISPATCH_AUDIT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
       ]);
 
       if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
@@ -1674,8 +1851,28 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       if (!ovrRes.error && Array.isArray(ovrRes.data)) {
         nextCache.availability_overrides = ovrRes.data;
       }
-      if (!dispRes.error && Array.isArray(dispRes.data)) {
-        nextCache.daily_dispatches = dispRes.data;
+      if (!boardRes.error && boardRes.data) {
+        nextCache.daily_dispatches = Array.isArray(boardRes.data.dispatches)
+          ? boardRes.data.dispatches
+          : [];
+        nextCache.cycleHistory = Array.isArray(boardRes.data.cycle_history)
+          ? boardRes.data.cycle_history
+          : [];
+        nextCache.dispatchCycleInfo = {
+          currentRamadanDay: Number(boardRes.data.current_ramadan_day) || currentDay,
+          currentCycleDate: boardRes.data.current_cycle_date || null,
+          currentCycleStartedAt: boardRes.data.current_cycle_started_at || null,
+          dispatchResetTime: boardRes.data.dispatch_reset_time || nextCache.app_settings.dispatch_reset_time || '06:00',
+        };
+      }
+      if (!ridersRes.error && Array.isArray(ridersRes.data)) {
+        nextCache.rider_profiles = ridersRes.data;
+      }
+      if (!rAuditRes.error && Array.isArray(rAuditRes.data)) {
+        nextCache.rider_status_audit_logs = rAuditRes.data;
+      }
+      if (!dAuditRes.error && Array.isArray(dAuditRes.data)) {
+        nextCache.dispatch_audit_logs = dAuditRes.data;
       }
       if (!settingsRes.error && settingsRes.data) {
         nextCache.app_settings = {
@@ -1839,12 +2036,27 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       saveRecipientBundleSnapshot(authUid, nextCache);
     }
 
-    if (activeRiderPin) {
-      const riderRes = await supabase.rpc('rider_get_ready_dispatches', { p_pin: activeRiderPin });
-      if (!riderRes.error && riderRes.data) {
-        Object.assign(nextCache, applyRiderPayload(nextCache, riderRes.data));
-      } else if (riderRes.error && String(riderRes.error.code || '') === '28000') {
-        setStoredRiderSessionPin('');
+    // Always resolve authenticated user's own rider profile (independent of Admin / Student role)
+    if (authUid) {
+      const rpRes = await supabase.rpc('get_my_rider_profile');
+      if (!rpRes.error && rpRes.data) {
+        nextCache.myRiderAuthMeta = {
+          auth_user_id: rpRes.data.auth_user_id,
+          auth_email: rpRes.data.auth_email,
+          google_name: rpRes.data.google_name || '',
+          google_avatar_url: rpRes.data.google_avatar_url || '',
+        };
+        nextCache.myRiderProfile = rpRes.data.profile || null;
+        if (nextCache.myRiderProfile?.status === 'approved') {
+          const riderRes = await supabase.rpc('rider_get_dispatches');
+          if (!riderRes.error && riderRes.data) {
+            nextCache = applyRiderPayload(nextCache, riderRes.data);
+          } else {
+            nextCache.riderSnapshot = emptyRiderSnapshot(nextCache.app_settings);
+          }
+        } else {
+          nextCache.riderSnapshot = emptyRiderSnapshot(nextCache.app_settings);
+        }
       }
     }
 
@@ -1882,7 +2094,7 @@ export async function ensureAdminDayLoaded(ramadanDay) {
 
   const task = (async () => {
     try {
-      const [ovrRes, dispRes] = await Promise.all([
+      const [ovrRes, boardRes] = await Promise.all([
         fetchAllPages(
           (from, to) =>
             supabase
@@ -1894,16 +2106,16 @@ export async function ensureAdminDayLoaded(ramadanDay) {
           1000,
           5000
         ),
-        supabase
-          .from('daily_dispatches')
-          .select(DISPATCH_COLUMNS)
-          .eq('ramadan_day', dayNum)
-          .limit(500),
+        supabase.rpc('admin_get_dispatch_board', {
+          p_ramadan_day: dayNum,
+          p_cycle_date: null,
+        }),
       ]);
 
       let changed = false;
       let nextOverrides = remoteCache.availability_overrides;
       let nextDispatches = remoteCache.daily_dispatches;
+      let nextCycleHistory = remoteCache.cycleHistory;
 
       if (!ovrRes.error && Array.isArray(ovrRes.data)) {
         const byKey = new Map(ovrRes.data.map((o) => [`${o.user_id}:${Number(o.ramadan_day)}`, o]));
@@ -1913,14 +2125,18 @@ export async function ensureAdminDayLoaded(ramadanDay) {
         ];
         changed = true;
       }
-      if (!dispRes.error && Array.isArray(dispRes.data)) {
+      if (!boardRes.error && boardRes.data) {
+        const boardRows = Array.isArray(boardRes.data.dispatches) ? boardRes.data.dispatches : [];
         nextDispatches = [
           ...nextDispatches.filter((d) => Number(d.ramadan_day) !== dayNum),
-          ...dispRes.data,
+          ...boardRows,
         ];
+        if (Array.isArray(boardRes.data.cycle_history)) {
+          nextCycleHistory = boardRes.data.cycle_history;
+        }
         changed = true;
       }
-      if (!ovrRes.error && !dispRes.error) {
+      if (!ovrRes.error && !boardRes.error) {
         loadedHistoricalDays.add(dayNum);
       }
       if (changed) {
@@ -1928,6 +2144,7 @@ export async function ensureAdminDayLoaded(ramadanDay) {
           ...remoteCache,
           availability_overrides: nextOverrides,
           daily_dispatches: nextDispatches,
+          cycleHistory: nextCycleHistory,
         };
         emitDataChange();
       }
@@ -2066,7 +2283,6 @@ export async function updateSettings(partial) {
     'delivery_start_time',
     'dispatch_reset_time',
     'buffer_percentage',
-    'rider_pin',
     'authorized_admin_emails',
     'announcement',
     'enable_android_browser_gate',
@@ -2113,13 +2329,6 @@ export async function updateSettings(partial) {
     }
     cleaned.ramadan_start_date = d;
   }
-  if (cleaned.rider_pin !== undefined) {
-    const pin = String(cleaned.rider_pin || '').trim();
-    if (!/^[0-9]{4,10}$/.test(pin)) {
-      throw new Error('Rider PIN must be 4 to 10 digits.');
-    }
-    cleaned.rider_pin = pin;
-  }
   if (Array.isArray(cleaned.authorized_admin_emails)) {
     const nextEmails = Array.from(
       new Set(
@@ -2153,18 +2362,6 @@ export async function updateSettings(partial) {
 
   if (isUsingLiveSupabase()) {
     let payload = { ...cleaned };
-    let pinRotatedViaRpc = false;
-
-    if ('rider_pin' in payload) {
-      const pinRes = await supabase.rpc('admin_set_rider_pin', { p_pin: payload.rider_pin });
-      if (!pinRes.error) {
-        delete payload.rider_pin;
-        pinRotatedViaRpc = true;
-      } else if (!isMissingFunctionError(pinRes.error, 'admin_set_rider_pin')) {
-        throw pinRes.error;
-      }
-    }
-
     let data = remoteCache.app_settings;
     let error = null;
 
@@ -2215,22 +2412,16 @@ export async function updateSettings(partial) {
         play_store_url: DEFAULT_PLAY_STORE_URL,
         ...remoteCache.app_settings,
         ...(data || {}),
-        ...(pinRotatedViaRpc ? { rider_pin: '' } : {}),
       },
     };
-    const affectsRider =
-      'rider_pin' in cleaned ||
-      'current_ramadan_day' in cleaned ||
-      'delivery_start_time' in cleaned ||
-      'dispatch_reset_time' in cleaned ||
-      'announcement' in cleaned ||
-      'ramadan_start_date' in cleaned;
-    emitDataChange(affectsRider ? 'rider_sync' : 'settings_sync');
-    invalidatePublicConfigCache();
-    void broadcastSyncSignal('settings_sync');
-    if (affectsRider) {
-      void broadcastSyncSignal('rider_sync');
+    const affectsCycle =
+      'current_ramadan_day' in cleaned || 'dispatch_reset_time' in cleaned;
+    if (affectsCycle) {
+      await supabase.rpc('admin_ensure_current_dispatch_cycle');
+      await fetchAdminDispatchBoard();
     }
+    emitDataChange(affectsCycle ? 'dispatch_sync' : 'settings_sync');
+    invalidatePublicConfigCache();
     return remoteCache.app_settings;
   }
 
@@ -3987,35 +4178,266 @@ export async function toggleUserDayAvailability(userId, ramadanDay) {
 }
 
 // ============================================================================
-// DAILY DISPATCHES & KITCHEN SUMMARY
+// DAILY DISPATCHES, KITCHEN SUMMARY, RIDER AUTH/PROFILES & TRACKING
 // ============================================================================
 
-export function getDispatchesForDay(ramadanDay) {
-  const { daily_dispatches } = getActiveDb();
-  return daily_dispatches.filter((d) => Number(d.ramadan_day) === Number(ramadanDay));
+function getLocalCurrentCycleContext(db, now = new Date()) {
+  const currentDay = Number(db.app_settings?.current_ramadan_day) || 14;
+  const resetTime = db.app_settings?.dispatch_reset_time || '06:00';
+  const startedMs = getLastDispatchRenewalMs(resetTime, now);
+  const cycleDate = getCurrentIstCycleDate(resetTime, now);
+  return {
+    currentRamadanDay: currentDay,
+    resetTime,
+    cycleStartedAt: new Date(startedMs).toISOString(),
+    cycleDate,
+  };
+}
+
+function ensureLocalCurrentCycle(db, now = new Date()) {
+  const ctx = getLocalCurrentCycleContext(db, now);
+  const resets = Array.isArray(db.dispatch_cycle_resets) ? [...db.dispatch_cycle_resets] : [];
+  const audits = Array.isArray(db.dispatch_audit_logs) ? [...db.dispatch_audit_logs] : [];
+  const dispatches = Array.isArray(db.daily_dispatches) ? [...db.daily_dispatches] : [];
+  const alreadyRecorded = resets.some(
+    (r) => Number(r.ramadan_day) === ctx.currentRamadanDay && String(r.cycle_date) === ctx.cycleDate
+  );
+
+  let changed = false;
+  let closedCount = 0;
+  let createdCount = 0;
+  const nowIso = now.toISOString();
+
+  for (let i = 0; i < dispatches.length; i += 1) {
+    const d = dispatches[i];
+    if (d.cycle_closed_at) continue;
+    const dCycle = d.cycle_date || '';
+    const isOlderCycle =
+      (dCycle && String(dCycle) < ctx.cycleDate) ||
+      (!dCycle && isDispatchRenewed(d, ctx.resetTime, now)) ||
+      Number(d.ramadan_day) !== ctx.currentRamadanDay;
+    if (!isOlderCycle) continue;
+
+    dispatches[i] = {
+      ...d,
+      cycle_date: dCycle || ctx.cycleDate,
+      cycle_closed_at: nowIso,
+    };
+    closedCount += 1;
+    changed = true;
+    const normStatus = normalizeDispatchStatus(d.status);
+    if (normStatus === 'ready' || normStatus === 'taken') {
+      audits.unshift({
+        id: generateId('daud'),
+        dispatch_id: d.id,
+        ramadan_day: Number(d.ramadan_day),
+        cycle_date: dCycle || ctx.cycleDate,
+        hostel_id: d.hostel_id,
+        event_type: 'cycle_closed',
+        previous_status: normStatus,
+        new_status: normStatus,
+        previous_rider_id: d.assigned_rider_id || null,
+        new_rider_id: d.assigned_rider_id || null,
+        meal_count_snapshot: d.meal_count_snapshot ?? null,
+        actor_user_id: null,
+        actor_role: 'system',
+        reason: 'Daily cycle closed at reset boundary; previous state preserved in history.',
+        created_at: nowIso,
+      });
+    }
+  }
+
+  const groupByLoc = new Map((db.stay_groups || []).map((g) => [g.location_hostel_id, g]));
+  const eligibleHostels = (db.hostels || []).filter((h) => {
+    if (h.status !== 'approved') return false;
+    const grp = groupByLoc.get(h.id);
+    return !grp || grp.status === 'approved';
+  });
+
+  for (const h of eligibleHostels) {
+    const exists = dispatches.some(
+      (d) =>
+        Number(d.ramadan_day) === ctx.currentRamadanDay &&
+        String(d.cycle_date || '') === ctx.cycleDate &&
+        d.hostel_id === h.id
+    );
+    if (exists) continue;
+    dispatches.push({
+      id: `disp-${ctx.currentRamadanDay}-${ctx.cycleDate.replace(/-/g, '')}-${h.id}`,
+      ramadan_day: ctx.currentRamadanDay,
+      cycle_date: ctx.cycleDate,
+      cycle_started_at: ctx.cycleStartedAt,
+      cycle_closed_at: null,
+      hostel_id: h.id,
+      status: 'preparing',
+      marked_ready_at: null,
+      claimed_at: null,
+      delivered_at: null,
+      completed_at: null,
+      snapshot_locked_at: null,
+      assigned_rider_id: null,
+      assigned_rider_profile_id: null,
+      meal_count_snapshot: null,
+    });
+    createdCount += 1;
+    changed = true;
+  }
+
+  if (!alreadyRecorded) {
+    resets.unshift({
+      id: generateId('cyc'),
+      ramadan_day: ctx.currentRamadanDay,
+      cycle_date: ctx.cycleDate,
+      cycle_started_at: ctx.cycleStartedAt,
+      dispatch_reset_time: ctx.resetTime,
+      closed_rows_count: closedCount,
+      created_rows_count: createdCount,
+      created_at: nowIso,
+    });
+    changed = true;
+  }
+
+  return {
+    ctx,
+    changed,
+    closedCount,
+    createdCount,
+    resetApplied: !alreadyRecorded,
+    nextDb: changed
+      ? {
+          ...db,
+          daily_dispatches: dispatches,
+          dispatch_audit_logs: audits,
+          dispatch_cycle_resets: resets,
+        }
+      : db,
+  };
+}
+
+function enrichDispatchWithRider(disp, riderProfiles = [], isStudentView = false) {
+  if (!disp) return disp;
+  const normalizedStatus = normalizeDispatchStatus(disp.status);
+  const rider =
+    disp.assigned_rider ||
+    (disp.assigned_rider_profile_id
+      ? riderProfiles.find((rp) => rp.id === disp.assigned_rider_profile_id) || null
+      : null);
+
+  let assignedRiderPayload = null;
+  if ((normalizedStatus === 'taken' || normalizedStatus === 'delivered') && rider) {
+    assignedRiderPayload = isStudentView
+      ? {
+          full_name: rider.full_name,
+          mobile_number: rider.mobile_number,
+          profile_photo_url: rider.profile_photo_url || '',
+        }
+      : {
+          id: rider.id,
+          full_name: rider.full_name,
+          email: rider.email,
+          mobile_number: rider.mobile_number,
+          profile_photo_url: rider.profile_photo_url || '',
+          status: rider.status,
+        };
+  }
+
+  return {
+    ...disp,
+    status: normalizedStatus,
+    delivered_at: disp.delivered_at || disp.completed_at || null,
+    completed_at: disp.completed_at || disp.delivered_at || null,
+    assigned_rider: assignedRiderPayload,
+  };
+}
+
+export function getDispatchCycleInfo() {
+  if (isUsingLiveSupabase()) {
+    return {
+      ...remoteCache.dispatchCycleInfo,
+      cycleHistory: remoteCache.cycleHistory || [],
+    };
+  }
+  const db = readLocalDb();
+  const ctx = getLocalCurrentCycleContext(db);
+  const byKey = new Map();
+  for (const d of db.daily_dispatches || []) {
+    const cd = d.cycle_date || '';
+    if (!cd) continue;
+    const key = `${Number(d.ramadan_day)}:${cd}`;
+    const entry = byKey.get(key) || {
+      ramadan_day: Number(d.ramadan_day),
+      cycle_date: cd,
+      is_current: Number(d.ramadan_day) === ctx.currentRamadanDay && cd === ctx.cycleDate,
+      total_rows: 0,
+      delivered_rows: 0,
+    };
+    entry.total_rows += 1;
+    if (normalizeDispatchStatus(d.status) === 'delivered') entry.delivered_rows += 1;
+    byKey.set(key, entry);
+  }
+  const cycleHistory = Array.from(byKey.values()).sort(
+    (a, b) => b.cycle_date.localeCompare(a.cycle_date) || b.ramadan_day - a.ramadan_day
+  );
+  return {
+    currentRamadanDay: ctx.currentRamadanDay,
+    currentCycleDate: ctx.cycleDate,
+    currentCycleStartedAt: ctx.cycleStartedAt,
+    dispatchResetTime: ctx.resetTime,
+    cycleHistory,
+  };
+}
+
+export function getDispatchesForDay(ramadanDay, cycleDate = null) {
+  const db = getActiveDb();
+  const dayNum = Number(ramadanDay);
+  const matches = (db.daily_dispatches || []).filter((d) => Number(d.ramadan_day) === dayNum);
+  if (cycleDate) {
+    return matches.filter((d) => String(d.cycle_date || '') === String(cycleDate));
+  }
+  const currentDay = Number(db.app_settings?.current_ramadan_day) || 14;
+  if (dayNum === currentDay) {
+    const activeCycle =
+      (isUsingLiveSupabase() && remoteCache.dispatchCycleInfo?.currentCycleDate) ||
+      getCurrentIstCycleDate(db.app_settings?.dispatch_reset_time || '06:00');
+    const exactCycle = matches.filter((d) => String(d.cycle_date || '') === activeCycle);
+    if (exactCycle.length > 0) return exactCycle;
+  }
+  const latestCycle = matches
+    .map((d) => String(d.cycle_date || ''))
+    .filter(Boolean)
+    .sort()
+    .pop();
+  return latestCycle ? matches.filter((d) => String(d.cycle_date || '') === latestCycle) : matches;
 }
 
 export function getDispatchForHostelDay(ramadanDay, hostelId, now = new Date()) {
-  const { app_settings } = getActiveDb();
+  const db = getActiveDb();
+  const { app_settings, rider_profiles = [] } = db;
   const dispatches = getDispatchesForDay(ramadanDay);
+  const activeCycle = getCurrentIstCycleDate(app_settings?.dispatch_reset_time || '06:00', now);
   const raw =
     dispatches.find((d) => d.hostel_id === hostelId) || {
       id: null,
       ramadan_day: Number(ramadanDay),
+      cycle_date: activeCycle,
       hostel_id: hostelId,
       status: 'preparing',
       marked_ready_at: null,
+      claimed_at: null,
+      delivered_at: null,
       completed_at: null,
+      assigned_rider: null,
       meal_count_snapshot: null,
     };
-  return resolveEffectiveDispatch(raw, {
+  const resolved = resolveEffectiveDispatch(raw, {
     currentRamadanDay: app_settings?.current_ramadan_day,
     dispatchResetTime: app_settings?.dispatch_reset_time || '06:00',
     now,
   });
+  return enrichDispatchWithRider(resolved, rider_profiles, !remoteCache.isAdminVerified);
 }
 
-export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
+export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate = null) {
   const db = getActiveDb();
   const dayNum = Number(ramadanDay);
   const {
@@ -4023,6 +4445,7 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     users,
     availability_overrides,
     daily_dispatches,
+    rider_profiles = [],
     app_settings,
     stay_groups = [],
     group_join_requests = [],
@@ -4030,6 +4453,11 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   const bufferPct = Number(app_settings.buffer_percentage) || 0;
   const currentDay = Number(app_settings.current_ramadan_day) || 14;
   const dispatchResetTime = app_settings.dispatch_reset_time || '06:00';
+  const activeCycleDate =
+    (isUsingLiveSupabase() && remoteCache.dispatchCycleInfo?.currentCycleDate) ||
+    getCurrentIstCycleDate(dispatchResetTime, now);
+  const isHistoricalView =
+    dayNum !== currentDay || (Boolean(cycleDate) && String(cycleDate) !== String(activeCycleDate));
 
   const groupByLocationId = new Map(stay_groups.map((g) => [g.location_hostel_id, g]));
   const approvedHostels = hostels.filter((h) => h.status === 'approved');
@@ -4044,11 +4472,9 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   const mainApprovedHostels = activeApprovedHostels.filter((h) => !h.parent_hostel_id);
   const subApprovedHostels = activeApprovedHostels.filter((h) => Boolean(h.parent_hostel_id));
   const hostelMap = new Map(hostels.map((h) => [h.id, h]));
-  // Exclude group_private pending locations (shown in Pending Groups)
   const pendingHostels = hostels.filter(
     (h) => h.status === 'pending' && (h.location_scope || 'directory') === 'directory'
   );
-  // Exclude pending users tied to pending/group locations to avoid duplicate queue cards
   const pendingUsers = users.filter((u) => {
     if (u.status !== 'pending' || !u.hostel_id) return false;
     const h = hostelMap.get(u.hostel_id);
@@ -4059,8 +4485,8 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   const pendingDeletionRequestsCount = (db.deletion_requests || []).filter(
     (r) => r.status === 'pending'
   ).length;
+  const pendingRidersCount = rider_profiles.filter((r) => r.status === 'pending').length;
 
-  // Sort rows so main hostels come first, immediately followed by any sub-locations under them
   const orderedApprovedHostels = [];
   for (const main of mainApprovedHostels) {
     orderedApprovedHostels.push(main);
@@ -4083,19 +4509,20 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     }
   }
 
+  const dayDispatchesFiltered = getDispatchesForDay(dayNum, cycleDate);
   const dayDispatchMap = new Map();
-  for (const disp of daily_dispatches) {
-    if (Number(disp.ramadan_day) === dayNum) {
-      dayDispatchMap.set(disp.hostel_id, disp);
-    }
+  for (const disp of dayDispatchesFiltered) {
+    dayDispatchMap.set(disp.hostel_id, disp);
   }
 
   let totalApprovedResidents = 0;
   let totalActiveToday = 0;
   let totalSkippedToday = 0;
   let totalPackagesToCook = 0;
+  let preparingHostelsCount = 0;
   let readyHostelsCount = 0;
-  let completedHostelsCount = 0;
+  let takenHostelsCount = 0;
+  let deliveredHostelsCount = 0;
   let renewedHostelsCount = 0;
 
   const rows = orderedApprovedHostels.map((hostel) => {
@@ -4131,21 +4558,34 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     const rawDispatch = dayDispatchMap.get(hostel.id) || {
       id: null,
       ramadan_day: dayNum,
+      cycle_date: cycleDate || activeCycleDate,
       hostel_id: hostel.id,
       status: 'preparing',
       marked_ready_at: null,
+      claimed_at: null,
+      delivered_at: null,
       completed_at: null,
+      snapshot_locked_at: null,
+      assigned_rider_id: null,
+      assigned_rider_profile_id: null,
+      assigned_rider: null,
       meal_count_snapshot: null,
     };
-    const dispatch = resolveEffectiveDispatch(rawDispatch, {
-      currentRamadanDay: currentDay,
-      dispatchResetTime,
-      now,
-    });
+
+    const resolved = isHistoricalView
+      ? rawDispatch
+      : resolveEffectiveDispatch(rawDispatch, {
+          currentRamadanDay: currentDay,
+          dispatchResetTime,
+          now,
+        });
+    const dispatch = enrichDispatchWithRider(resolved, rider_profiles, false);
 
     if (dispatch.renewedFrom) renewedHostelsCount += 1;
+    if (dispatch.status === 'preparing') preparingHostelsCount += 1;
     if (dispatch.status === 'ready') readyHostelsCount += 1;
-    if (dispatch.status === 'completed') completedHostelsCount += 1;
+    if (dispatch.status === 'taken') takenHostelsCount += 1;
+    if (dispatch.status === 'delivered') deliveredHostelsCount += 1;
 
     totalApprovedResidents += approvedResidents;
     totalActiveToday += activeCount;
@@ -4165,8 +4605,35 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     };
   });
 
+  // Also include historical rows if a previously active hostel is absent from current active list
+  if (isHistoricalView) {
+    for (const disp of dayDispatchesFiltered) {
+      if (rows.some((r) => r.hostel.id === disp.hostel_id)) continue;
+      const hostel = hostelMap.get(disp.hostel_id);
+      if (!hostel) continue;
+      const enriched = enrichDispatchWithRider(disp, rider_profiles, false);
+      if (enriched.status === 'preparing') preparingHostelsCount += 1;
+      if (enriched.status === 'ready') readyHostelsCount += 1;
+      if (enriched.status === 'taken') takenHostelsCount += 1;
+      if (enriched.status === 'delivered') deliveredHostelsCount += 1;
+      rows.push({
+        hostel,
+        parentHostel: hostel.parent_hostel_id ? hostelMap.get(hostel.parent_hostel_id) || null : null,
+        stayGroup: groupByLocationId.get(hostel.id) || null,
+        isGroupLocation: Boolean(groupByLocationId.get(hostel.id) || isGroupPrivateLocation(hostel)),
+        approvedResidents: 0,
+        activeCount: 0,
+        skippedCount: 0,
+        packagesToPack: Number(enriched.meal_count_snapshot) || 0,
+        dispatch: enriched,
+      });
+    }
+  }
+
   return {
     ramadanDay: dayNum,
+    cycleDate: cycleDate || activeCycleDate,
+    isHistorical: isHistoricalView,
     bufferPercentage: bufferPct,
     totalApprovedResidents,
     totalActiveToday,
@@ -4176,14 +4643,19 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     activeSubLocationsCount: subApprovedHostels.length,
     activeLocationsCount: activeApprovedHostels.length,
     suspendedGroupLocationsCount: suspendedGroupHostels.length,
+    preparingHostelsCount,
     readyHostelsCount,
-    completedHostelsCount,
+    takenHostelsCount,
+    readySectionCount: readyHostelsCount + takenHostelsCount,
+    deliveredHostelsCount,
+    completedHostelsCount: deliveredHostelsCount,
     renewedHostelsCount,
     pendingUsersCount: pendingUsers.length,
     pendingHostelsCount: pendingHostels.length,
     pendingGroupsCount,
     pendingJoinRequestsCount,
     pendingDeletionRequestsCount,
+    pendingRidersCount,
     totalPendingApprovals:
       pendingUsers.length +
       pendingHostels.length +
@@ -4194,177 +4666,752 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   };
 }
 
-export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
-  const dayNum = Number(ramadanDay);
-  const summary = getKitchenSummaryForDay(dayNum);
-  const row = summary.rows.find((r) => r.hostel.id === hostelId);
-  const computedPackages = row ? row.packagesToPack : 0;
-
-  const db = getActiveDb();
-  const existing = db.daily_dispatches.find(
-    (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
-  );
-
-  const nowIso = new Date().toISOString();
-  const nextPayload = {
-    ramadan_day: dayNum,
-    hostel_id: hostelId,
-    status,
-    marked_ready_at:
-      status === 'preparing'
-        ? null
-        : status === 'ready'
-          ? nowIso
-          : existing?.marked_ready_at || nowIso,
-    completed_at: status === 'completed' ? nowIso : null,
-    meal_count_snapshot:
-      status === 'preparing'
-        ? null
-        : status === 'ready'
-          ? computedPackages
-          : existing?.meal_count_snapshot ?? computedPackages,
-  };
-
+export async function ensureCurrentDispatchCycle(now = new Date()) {
   if (isUsingLiveSupabase()) {
-    let data;
-    let error;
-    const rpcRes = await supabase.rpc('admin_set_hostel_dispatch_status', {
-      p_ramadan_day: dayNum,
-      p_hostel_id: hostelId,
-      p_status: status,
-    });
-    if (!rpcRes.error && rpcRes.data) {
-      data = rpcRes.data;
-    } else if (!rpcRes.error || isMissingFunctionError(rpcRes.error, 'admin_set_hostel_dispatch_status')) {
-      const fallbackRes = await supabase
-        .from('daily_dispatches')
-        .upsert(nextPayload, { onConflict: 'ramadan_day,hostel_id' })
-        .select(DISPATCH_COLUMNS)
-        .single();
-      data = fallbackRes.data;
-      error = fallbackRes.error;
-    } else {
-      error = rpcRes.error;
-    }
+    const { data, error } = await supabase.rpc('admin_ensure_current_dispatch_cycle');
     if (error) throw error;
-    const idx = remoteCache.daily_dispatches.findIndex(
-      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
-    );
-    remoteCache = {
-      ...remoteCache,
-      daily_dispatches:
-        idx >= 0
-          ? remoteCache.daily_dispatches.map((d, i) => (i === idx ? data : d))
-          : [...remoteCache.daily_dispatches, data],
-    };
-    emitDataChange('rider_sync');
-    void broadcastSyncSignal('rider_sync');
+    return data;
+  }
+  const db = readLocalDb();
+  const res = ensureLocalCurrentCycle(db, now);
+  if (res.changed) {
+    writeLocalDb(res.nextDb);
+  }
+  return {
+    ramadan_day: res.ctx.currentRamadanDay,
+    cycle_date: res.ctx.cycleDate,
+    cycle_started_at: res.ctx.cycleStartedAt,
+    dispatch_reset_time: res.ctx.resetTime,
+    closed_rows_count: res.closedCount,
+    created_rows_count: res.createdCount,
+    reset_applied: res.resetApplied,
+  };
+}
+
+export async function fetchAdminDispatchBoard(ramadanDay = null, cycleDate = null) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_get_dispatch_board', {
+      p_ramadan_day: ramadanDay !== null ? Number(ramadanDay) : null,
+      p_cycle_date: cycleDate || null,
+    });
+    if (error) throw error;
+    if (data) {
+      const boardRows = Array.isArray(data.dispatches) ? data.dispatches : [];
+      const targetDay = Number(data.target_ramadan_day);
+      const targetCycle = String(data.target_cycle_date || '');
+      const kept = remoteCache.daily_dispatches.filter(
+        (d) => !(Number(d.ramadan_day) === targetDay && String(d.cycle_date || '') === targetCycle)
+      );
+      remoteCache = {
+        ...remoteCache,
+        daily_dispatches: [...kept, ...boardRows],
+        cycleHistory: Array.isArray(data.cycle_history) ? data.cycle_history : remoteCache.cycleHistory,
+        dispatchCycleInfo: {
+          currentRamadanDay: Number(data.current_ramadan_day) || remoteCache.app_settings.current_ramadan_day,
+          currentCycleDate: data.current_cycle_date || null,
+          currentCycleStartedAt: data.current_cycle_started_at || null,
+          dispatchResetTime: data.dispatch_reset_time || remoteCache.app_settings.dispatch_reset_time || '06:00',
+        },
+      };
+      emitDataChange();
+    }
+    return data;
+  }
+  await ensureCurrentDispatchCycle();
+  return null;
+}
+
+export async function sendHostelToReady(hostelId, now = new Date()) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_send_hostel_to_ready', {
+      p_hostel_id: hostelId,
+    });
+    if (error) throw error;
+    await fetchAdminDispatchBoard();
+    emitDataChange('dispatch_sync');
     return data;
   }
 
-  const localDb = readLocalDb();
-  const targetHostel = localDb.hostels.find((h) => h.id === hostelId);
+  let db = readLocalDb();
+  const ensured = ensureLocalCurrentCycle(db, now);
+  db = ensured.nextDb;
+  const ctx = ensured.ctx;
+  const targetHostel = db.hostels.find((h) => h.id === hostelId);
   if (!targetHostel || targetHostel.status !== 'approved') {
     throw new Error('Cannot dispatch an unapproved or missing delivery location.');
   }
-  const linkedGroup = (localDb.stay_groups || []).find((g) => g.location_hostel_id === hostelId);
-  if (linkedGroup && linkedGroup.status !== 'approved' && status !== 'preparing') {
+  const linkedGroup = (db.stay_groups || []).find((g) => g.location_hostel_id === hostelId);
+  if (linkedGroup && linkedGroup.status !== 'approved') {
     throw new Error('Cannot dispatch meals for a suspended or unapproved group location.');
   }
-  const idx = localDb.daily_dispatches.findIndex(
-    (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
+
+  const idx = db.daily_dispatches.findIndex(
+    (d) =>
+      Number(d.ramadan_day) === ctx.currentRamadanDay &&
+      String(d.cycle_date || '') === ctx.cycleDate &&
+      d.hostel_id === hostelId
   );
-  const nextDispatch = {
-    id: existing?.id || generateId('disp'),
-    ...nextPayload,
+  const existing = idx >= 0 ? db.daily_dispatches[idx] : null;
+  if (existing && normalizeDispatchStatus(existing.status) !== 'preparing') {
+    throw new Error(`This hostel is already in ${existing.status} status. Its package snapshot is locked.`);
+  }
+
+  const summary = getKitchenSummaryForDay(ctx.currentRamadanDay, now, ctx.cycleDate);
+  const row = summary.rows.find((r) => r.hostel.id === hostelId);
+  const snapshot = row ? row.packagesToPack : 0;
+  const nowIso = now.toISOString();
+
+  const updated = {
+    ...(existing || {}),
+    id:
+      existing?.id ||
+      `disp-${ctx.currentRamadanDay}-${ctx.cycleDate.replace(/-/g, '')}-${hostelId}`,
+    ramadan_day: ctx.currentRamadanDay,
+    cycle_date: ctx.cycleDate,
+    cycle_started_at: ctx.cycleStartedAt,
+    cycle_closed_at: null,
+    hostel_id: hostelId,
+    status: 'ready',
+    marked_ready_at: nowIso,
+    snapshot_locked_at: nowIso,
+    meal_count_snapshot: snapshot,
+    assigned_rider_id: null,
+    assigned_rider_profile_id: null,
+    claimed_at: null,
+    delivered_at: null,
+    completed_at: null,
   };
+
   const nextDispatches =
     idx >= 0
-      ? localDb.daily_dispatches.map((d, i) => (i === idx ? nextDispatch : d))
-      : [...localDb.daily_dispatches, nextDispatch];
-  writeLocalDb({ ...localDb, daily_dispatches: nextDispatches });
-  return nextDispatch;
+      ? db.daily_dispatches.map((d, i) => (i === idx ? updated : d))
+      : [...db.daily_dispatches, updated];
+  const nextAudits = [
+    {
+      id: generateId('daud'),
+      dispatch_id: updated.id,
+      ramadan_day: ctx.currentRamadanDay,
+      cycle_date: ctx.cycleDate,
+      hostel_id: hostelId,
+      event_type: 'marked_ready',
+      previous_status: 'preparing',
+      new_status: 'ready',
+      previous_rider_id: null,
+      new_rider_id: null,
+      meal_count_snapshot: snapshot,
+      actor_user_id: null,
+      actor_role: 'admin',
+      reason: 'Snapshot locked and sent to Ready to Dispatch.',
+      created_at: nowIso,
+    },
+    ...(db.dispatch_audit_logs || []),
+  ];
+  writeLocalDb({ ...db, daily_dispatches: nextDispatches, dispatch_audit_logs: nextAudits });
+  return updated;
 }
 
-export async function markAllHostelsReady(ramadanDay) {
-  const dayNum = Number(ramadanDay);
-  const summary = getKitchenSummaryForDay(dayNum);
+// Single-hostel transition helper retained for existing unit tests compatibility (no bulk ready!)
+export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
+  if (status !== 'ready') {
+    throw new Error('Use the explicit release or reopen actions to change an already-dispatched hostel.');
+  }
   const db = getActiveDb();
-  const nowIso = new Date().toISOString();
+  const currentDay = Number(db.app_settings?.current_ramadan_day) || 14;
+  if (Number(ramadanDay) !== currentDay) {
+    throw new Error('Only the current active daily cycle can be sent to Ready to Dispatch.');
+  }
+  return sendHostelToReady(hostelId);
+}
 
-  const payloads = [];
-  for (const row of summary.rows) {
-    if (row.dispatch.status === 'completed') continue;
-    const existing = db.daily_dispatches.find(
-      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === row.hostel.id
-    );
-    payloads.push({
-      ramadan_day: dayNum,
-      hostel_id: row.hostel.id,
-      status: 'ready',
-      marked_ready_at:
-        row.dispatch.status === 'preparing' || row.dispatch.renewedFrom
-          ? nowIso
-          : existing?.marked_ready_at || nowIso,
-      completed_at: null,
-      meal_count_snapshot: row.packagesToPack,
+export async function releaseDispatchToAvailable(dispatchId, reason = '', now = new Date()) {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_release_dispatch', {
+      p_dispatch_id: dispatchId,
+      p_reason: cleanReason,
     });
+    if (error) throw error;
+    await fetchAdminDispatchBoard();
+    emitDataChange('dispatch_sync');
+    return data;
+  }
+
+  const db = readLocalDb();
+  const ctx = getLocalCurrentCycleContext(db, now);
+  const idx = db.daily_dispatches.findIndex((d) => d.id === dispatchId);
+  if (idx < 0) throw new Error('Dispatch not found.');
+  const disp = db.daily_dispatches[idx];
+  if (
+    Number(disp.ramadan_day) !== ctx.currentRamadanDay ||
+    String(disp.cycle_date || '') !== ctx.cycleDate ||
+    disp.cycle_closed_at
+  ) {
+    throw new Error('Cannot release a historical or closed cycle dispatch.');
+  }
+  if (normalizeDispatchStatus(disp.status) === 'delivered') {
+    throw new Error('Delivered dispatches cannot be released back to available. Use the explicit exceptional reopen flow if needed.');
+  }
+  if (normalizeDispatchStatus(disp.status) !== 'taken') {
+    throw new Error('Only claimed (On the Way) dispatches can be released back to available.');
+  }
+
+  const prevRiderId = disp.assigned_rider_id;
+  const nowIso = now.toISOString();
+  const updated = {
+    ...disp,
+    status: 'ready',
+    assigned_rider_id: null,
+    assigned_rider_profile_id: null,
+    claimed_at: null,
+  };
+  writeLocalDb({
+    ...db,
+    daily_dispatches: db.daily_dispatches.map((d, i) => (i === idx ? updated : d)),
+    dispatch_audit_logs: [
+      {
+        id: generateId('daud'),
+        dispatch_id: updated.id,
+        ramadan_day: Number(updated.ramadan_day),
+        cycle_date: updated.cycle_date,
+        hostel_id: updated.hostel_id,
+        event_type: 'admin_released',
+        previous_status: 'taken',
+        new_status: 'ready',
+        previous_rider_id: prevRiderId,
+        new_rider_id: null,
+        meal_count_snapshot: updated.meal_count_snapshot,
+        actor_user_id: null,
+        actor_role: 'admin',
+        reason: cleanReason || 'Released by Admin back to available queue.',
+        created_at: nowIso,
+      },
+      ...(db.dispatch_audit_logs || []),
+    ],
+  });
+  return updated;
+}
+
+export async function reopenDeliveredDispatch(dispatchId, reason, now = new Date()) {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (cleanReason.length < 5) {
+    throw new Error('A clear administrative reason (at least 5 characters) is required to reopen a delivered dispatch.');
+  }
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reopen_delivered_dispatch', {
+      p_dispatch_id: dispatchId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    await fetchAdminDispatchBoard();
+    emitDataChange('dispatch_sync');
+    return data;
+  }
+
+  const db = readLocalDb();
+  const ctx = getLocalCurrentCycleContext(db, now);
+  const idx = db.daily_dispatches.findIndex((d) => d.id === dispatchId);
+  if (idx < 0) throw new Error('Dispatch not found.');
+  const disp = db.daily_dispatches[idx];
+  if (
+    Number(disp.ramadan_day) !== ctx.currentRamadanDay ||
+    String(disp.cycle_date || '') !== ctx.cycleDate ||
+    disp.cycle_closed_at
+  ) {
+    throw new Error('Cannot reopen a historical or closed cycle dispatch.');
+  }
+  if (normalizeDispatchStatus(disp.status) !== 'delivered') {
+    throw new Error('Only delivered dispatches can be reopened via this exceptional action.');
+  }
+  const prevRiderId = disp.assigned_rider_id;
+  const nowIso = now.toISOString();
+  const updated = {
+    ...disp,
+    status: 'ready',
+    assigned_rider_id: null,
+    assigned_rider_profile_id: null,
+    claimed_at: null,
+    delivered_at: null,
+    completed_at: null,
+  };
+  writeLocalDb({
+    ...db,
+    daily_dispatches: db.daily_dispatches.map((d, i) => (i === idx ? updated : d)),
+    dispatch_audit_logs: [
+      {
+        id: generateId('daud'),
+        dispatch_id: updated.id,
+        ramadan_day: Number(updated.ramadan_day),
+        cycle_date: updated.cycle_date,
+        hostel_id: updated.hostel_id,
+        event_type: 'admin_reopened',
+        previous_status: disp.status,
+        new_status: 'ready',
+        previous_rider_id: prevRiderId,
+        new_rider_id: null,
+        meal_count_snapshot: updated.meal_count_snapshot,
+        actor_user_id: null,
+        actor_role: 'admin',
+        reason: cleanReason,
+        created_at: nowIso,
+      },
+      ...(db.dispatch_audit_logs || []),
+    ],
+  });
+  return updated;
+}
+
+export function getDispatchAuditLogs(dispatchId = null) {
+  const logs = getActiveDb().dispatch_audit_logs || [];
+  return dispatchId ? logs.filter((l) => l.dispatch_id === dispatchId) : logs;
+}
+
+// ============================================================================
+// RIDER PROFILES, ADMIN RIDER MANAGEMENT & RIDER DISPATCH OPERATIONS
+// ============================================================================
+
+export function getRiderProfiles({ status } = {}) {
+  const list = getActiveDb().rider_profiles || [];
+  return status ? list.filter((r) => r.status === status) : list;
+}
+
+export function getRiderAuditLogs(riderProfileId = null) {
+  const logs = getActiveDb().rider_status_audit_logs || [];
+  return riderProfileId ? logs.filter((l) => l.rider_profile_id === riderProfileId) : logs;
+}
+
+export async function setRiderApprovalStatus(riderProfileId, newStatus, reason = '') {
+  const targetStatus = String(newStatus || '').trim().toLowerCase();
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (!['approved', 'rejected', 'suspended'].includes(targetStatus)) {
+    throw new Error('Invalid rider status transition target.');
   }
 
   if (isUsingLiveSupabase()) {
-    if (payloads.length > 0) {
-      const { data, error } = await supabase
-        .from('daily_dispatches')
-        .upsert(payloads, { onConflict: 'ramadan_day,hostel_id' })
-        .select(DISPATCH_COLUMNS);
-      if (error) throw error;
-      if (Array.isArray(data)) {
-        const byKey = new Map(data.map((d) => [`${Number(d.ramadan_day)}:${d.hostel_id}`, d]));
-        const kept = remoteCache.daily_dispatches.filter(
-          (d) => !byKey.has(`${Number(d.ramadan_day)}:${d.hostel_id}`)
-        );
-        remoteCache = { ...remoteCache, daily_dispatches: [...kept, ...data] };
-        emitDataChange('rider_sync');
-      }
-      void broadcastSyncSignal('rider_sync');
-    }
-    return payloads.length;
+    const { data, error } = await supabase.rpc('admin_set_rider_status', {
+      p_rider_profile_id: riderProfileId,
+      p_new_status: targetStatus,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    const [ridersRes, rAuditRes] = await Promise.all([
+      supabase
+        .from('rider_profiles')
+        .select(RIDER_PROFILE_COLUMNS)
+        .order('registered_at', { ascending: false })
+        .limit(500),
+      supabase
+        .from('rider_status_audit_logs')
+        .select(RIDER_AUDIT_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(500),
+    ]);
+    remoteCache = {
+      ...remoteCache,
+      rider_profiles: !ridersRes.error && Array.isArray(ridersRes.data) ? ridersRes.data : remoteCache.rider_profiles,
+      rider_status_audit_logs:
+        !rAuditRes.error && Array.isArray(rAuditRes.data) ? rAuditRes.data : remoteCache.rider_status_audit_logs,
+      ...(remoteCache.myRiderProfile?.id === riderProfileId ? { myRiderProfile: data } : {}),
+    };
+    emitDataChange('rider_profile_sync');
+    return data;
   }
 
-  const localDb = readLocalDb();
-  const nextDispatches = [...localDb.daily_dispatches];
-  for (const item of payloads) {
-    const idx = nextDispatches.findIndex(
-      (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === item.hostel_id
-    );
-    if (idx >= 0) {
-      nextDispatches[idx] = { ...nextDispatches[idx], ...item };
-    } else {
-      nextDispatches.push({ id: generateId('disp'), ...item });
-    }
+  const db = readLocalDb();
+  const list = db.rider_profiles || [];
+  const idx = list.findIndex((r) => r.id === riderProfileId);
+  if (idx < 0) throw new Error('Rider profile not found.');
+  const target = list[idx];
+  const prev = target.status;
+  if (prev === targetStatus) return target;
+  const allowed =
+    (prev === 'pending' && ['approved', 'rejected'].includes(targetStatus)) ||
+    (prev === 'approved' && targetStatus === 'suspended') ||
+    (prev === 'rejected' && targetStatus === 'approved') ||
+    (prev === 'suspended' && targetStatus === 'approved');
+  if (!allowed) {
+    throw new Error(`Invalid transition from ${prev} to ${targetStatus}.`);
   }
-  writeLocalDb({ ...localDb, daily_dispatches: nextDispatches });
-  return payloads.length;
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...target,
+    status: targetStatus,
+    status_reason: cleanReason,
+    approved_at: targetStatus === 'approved' ? nowIso : target.approved_at,
+    approved_by: targetStatus === 'approved' ? 'admin-local' : target.approved_by,
+    rejected_at: targetStatus === 'rejected' ? nowIso : target.rejected_at,
+    suspended_at: targetStatus === 'suspended' ? nowIso : target.suspended_at,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    rider_profiles: list.map((r, i) => (i === idx ? updated : r)),
+    rider_status_audit_logs: [
+      {
+        id: generateId('raud'),
+        rider_profile_id: updated.id,
+        rider_user_id: updated.user_id,
+        previous_status: prev,
+        new_status: targetStatus,
+        reason: cleanReason,
+        acted_by_user_id: 'admin-local',
+        acted_by_email: db.app_settings?.authorized_admin_emails?.[0] || 'admin',
+        created_at: nowIso,
+      },
+      ...(db.rider_status_audit_logs || []),
+    ],
+  });
+  return updated;
 }
 
-export async function fetchRiderReadyDispatchesRemote(pin) {
-  if (!supabase) return { ok: false, error: 'Supabase not configured' };
-  const { data, error } = await supabase.rpc('rider_get_ready_dispatches', {
-    p_pin: String(pin || '').trim(),
-  });
-  if (error) {
+export function getMyRiderProfileState() {
+  if (isUsingLiveSupabase()) {
     return {
-      ok: false,
-      error: error.message || 'Incorrect Rider PIN. Contact the Markaz Coordinator.',
+      authMeta: remoteCache.myRiderAuthMeta,
+      profile: remoteCache.myRiderProfile,
     };
+  }
+  return { authMeta: null, profile: null };
+}
+
+export async function fetchMyRiderProfile() {
+  if (!isUsingLiveSupabase() || !supabase) return { ok: false, error: 'Supabase not configured' };
+  const { data, error } = await supabase.rpc('get_my_rider_profile');
+  if (error) {
+    return { ok: false, error: error.message || 'Unable to load rider profile.' };
+  }
+  remoteCache = {
+    ...remoteCache,
+    myRiderAuthMeta: {
+      auth_user_id: data.auth_user_id,
+      auth_email: data.auth_email,
+      google_name: data.google_name || '',
+      google_avatar_url: data.google_avatar_url || '',
+    },
+    myRiderProfile: data.profile || null,
+    ...(data.profile?.status !== 'approved'
+      ? { riderSnapshot: emptyRiderSnapshot(remoteCache.app_settings) }
+      : {}),
+  };
+  syncRealtimeSubscriptions();
+  emitDataChange();
+  return { ok: true, data };
+}
+
+export async function submitRiderRegistration({
+  full_name,
+  mobile_number,
+  profile_photo_url = '',
+  address = '',
+  _localAuthUser = null,
+}) {
+  const cleanName = String(full_name || '').trim();
+  const normalizedMobile = normalizeMobileNumber(mobile_number);
+  const cleanPhoto = String(profile_photo_url || '').trim();
+  const cleanAddress = String(address || '').trim();
+
+  if (cleanName.length < 2 || cleanName.length > 120) {
+    throw new Error('Full name must be between 2 and 120 characters.');
+  }
+  if (!normalizedMobile) {
+    throw new Error('Please enter a valid mobile number (e.g. 9876543210 or +919876543210).');
+  }
+  if (cleanPhoto && !isSafeHttpsUrl(cleanPhoto)) {
+    throw new Error('Profile photo URL must be a valid https:// image link.');
+  }
+  if (cleanAddress.length > 300) {
+    throw new Error('Address must be 300 characters or fewer.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('submit_rider_registration', {
+      p_full_name: cleanName,
+      p_mobile_number: normalizedMobile,
+      p_profile_photo_url: cleanPhoto,
+      p_address: cleanAddress,
+    });
+    if (error) throw error;
+    remoteCache = { ...remoteCache, myRiderProfile: data };
+    syncRealtimeSubscriptions();
+    emitDataChange('rider_profile_sync');
+    return data;
+  }
+
+  if (!_localAuthUser?.user_id || !_localAuthUser?.email) {
+    throw new Error('Google Sign-In via live Supabase is required to register as a rider.');
+  }
+  const db = readLocalDb();
+  const list = db.rider_profiles || [];
+  if (list.some((r) => r.user_id === _localAuthUser.user_id)) {
+    throw new Error('A rider profile already exists for this Google account.');
+  }
+  const nowIso = new Date().toISOString();
+  const created = {
+    id: generateId('rider'),
+    user_id: _localAuthUser.user_id,
+    full_name: cleanName,
+    email: String(_localAuthUser.email).trim().toLowerCase(),
+    mobile_number: normalizedMobile,
+    profile_photo_url: cleanPhoto,
+    address: cleanAddress,
+    status: 'pending',
+    status_reason: '',
+    registered_at: nowIso,
+    approved_at: null,
+    approved_by: null,
+    rejected_at: null,
+    suspended_at: null,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    rider_profiles: [created, ...list],
+    rider_status_audit_logs: [
+      {
+        id: generateId('raud'),
+        rider_profile_id: created.id,
+        rider_user_id: created.user_id,
+        previous_status: null,
+        new_status: 'pending',
+        reason: 'Initial Google rider registration submitted',
+        acted_by_user_id: created.user_id,
+        acted_by_email: created.email,
+        created_at: nowIso,
+      },
+      ...(db.rider_status_audit_logs || []),
+    ],
+  });
+  return created;
+}
+
+export async function updateMyRiderProfile({
+  full_name,
+  mobile_number,
+  profile_photo_url = '',
+  address = '',
+}) {
+  const cleanName = String(full_name || '').trim();
+  const normalizedMobile = normalizeMobileNumber(mobile_number);
+  const cleanPhoto = String(profile_photo_url || '').trim();
+  const cleanAddress = String(address || '').trim();
+
+  if (cleanName.length < 2 || cleanName.length > 120) {
+    throw new Error('Full name must be between 2 and 120 characters.');
+  }
+  if (!normalizedMobile) {
+    throw new Error('Please enter a valid mobile number.');
+  }
+  if (cleanPhoto && !isSafeHttpsUrl(cleanPhoto)) {
+    throw new Error('Profile photo URL must be a valid https:// image link.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('update_my_rider_profile', {
+      p_full_name: cleanName,
+      p_mobile_number: normalizedMobile,
+      p_profile_photo_url: cleanPhoto,
+      p_address: cleanAddress,
+    });
+    if (error) throw error;
+    remoteCache = { ...remoteCache, myRiderProfile: data };
+    emitDataChange('rider_profile_sync');
+    return data;
+  }
+  throw new Error('Google Sign-In via live Supabase is required to update rider profile.');
+}
+
+export async function fetchRiderDispatchesRemote() {
+  if (!isUsingLiveSupabase() || !supabase) {
+    return { ok: false, error: 'Supabase not configured' };
+  }
+  const { data, error } = await supabase.rpc('rider_get_dispatches');
+  if (error) {
+    if (String(error.code || '') === '42501') {
+      await fetchMyRiderProfile();
+      remoteCache = { ...remoteCache, riderSnapshot: emptyRiderSnapshot(remoteCache.app_settings) };
+      emitDataChange();
+    }
+    return { ok: false, error: error.message || 'Unable to load rider dispatches.' };
   }
   remoteCache = applyRiderPayload(remoteCache, data);
   lastSyncedAt = Date.now();
+  syncRealtimeSubscriptions();
   emitDataChange();
   return { ok: true, data: remoteCache.riderSnapshot };
 }
 
-export function getReadyDispatchesForRider(now = new Date()) {
+export async function claimDispatch(dispatchId, { _localRiderUserId = null, now = new Date() } = {}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('rider_claim_dispatch', {
+      p_dispatch_id: dispatchId,
+    });
+    if (error) {
+      if (String(error.code || '') === '42501') {
+        await fetchMyRiderProfile();
+      }
+      return { ok: false, error: error.message || 'Unable to claim dispatch.' };
+    }
+    await fetchRiderDispatchesRemote();
+    emitDataChange('dispatch_sync');
+    return data;
+  }
+
+  let db = readLocalDb();
+  const rider = (db.rider_profiles || []).find((r) => r.user_id === _localRiderUserId);
+  if (!rider || rider.status !== 'approved') {
+    throw new Error('Rider access denied. Only approved riders can claim dispatches.');
+  }
+  const ensured = ensureLocalCurrentCycle(db, now);
+  db = ensured.nextDb;
+  const ctx = ensured.ctx;
+  const idx = db.daily_dispatches.findIndex((d) => d.id === dispatchId);
+  if (idx < 0) return { ok: false, code: 'not_found', error: 'Dispatch not found.' };
+  const disp = db.daily_dispatches[idx];
+  if (
+    Number(disp.ramadan_day) !== ctx.currentRamadanDay ||
+    String(disp.cycle_date || '') !== ctx.cycleDate ||
+    disp.cycle_closed_at
+  ) {
+    return { ok: false, code: 'expired_cycle', error: 'This dispatch belongs to a closed or historical cycle.' };
+  }
+  if (normalizeDispatchStatus(disp.status) !== 'ready' || disp.assigned_rider_id) {
+    return {
+      ok: false,
+      code: 'already_claimed',
+      error: 'Another rider has already claimed this dispatch or it is no longer ready.',
+    };
+  }
+  const nowIso = now.toISOString();
+  const updated = {
+    ...disp,
+    status: 'taken',
+    assigned_rider_id: rider.user_id,
+    assigned_rider_profile_id: rider.id,
+    claimed_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    daily_dispatches: db.daily_dispatches.map((d, i) => (i === idx ? updated : d)),
+    dispatch_audit_logs: [
+      {
+        id: generateId('daud'),
+        dispatch_id: updated.id,
+        ramadan_day: Number(updated.ramadan_day),
+        cycle_date: updated.cycle_date,
+        hostel_id: updated.hostel_id,
+        event_type: 'claimed',
+        previous_status: 'ready',
+        new_status: 'taken',
+        previous_rider_id: null,
+        new_rider_id: rider.user_id,
+        meal_count_snapshot: updated.meal_count_snapshot,
+        actor_user_id: rider.user_id,
+        actor_role: 'rider',
+        reason: 'Claimed by approved rider.',
+        created_at: nowIso,
+      },
+      ...(db.dispatch_audit_logs || []),
+    ],
+  });
+  return { ok: true, dispatch: updated };
+}
+
+export async function markDispatchDelivered(
+  dispatchId,
+  { _localRiderUserId = null, now = new Date() } = {}
+) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('rider_mark_dispatch_delivered', {
+      p_dispatch_id: dispatchId,
+    });
+    if (error) {
+      if (String(error.code || '') === '42501') {
+        await fetchMyRiderProfile();
+      }
+      return { ok: false, error: error.message || 'Unable to mark dispatch delivered.' };
+    }
+    await fetchRiderDispatchesRemote();
+    emitDataChange('dispatch_sync');
+    return data;
+  }
+
+  let db = readLocalDb();
+  const rider = (db.rider_profiles || []).find((r) => r.user_id === _localRiderUserId);
+  if (!rider || rider.status !== 'approved') {
+    throw new Error('Rider access denied. Your account must be approved to complete deliveries.');
+  }
+  const ensured = ensureLocalCurrentCycle(db, now);
+  db = ensured.nextDb;
+  const ctx = ensured.ctx;
+  const idx = db.daily_dispatches.findIndex((d) => d.id === dispatchId);
+  if (idx < 0) return { ok: false, code: 'not_found', error: 'Dispatch not found.' };
+  const disp = db.daily_dispatches[idx];
+  if (
+    Number(disp.ramadan_day) !== ctx.currentRamadanDay ||
+    String(disp.cycle_date || '') !== ctx.cycleDate ||
+    disp.cycle_closed_at
+  ) {
+    return {
+      ok: false,
+      code: 'expired_cycle',
+      error: 'This dispatch belongs to a closed or previous daily cycle and can no longer be modified.',
+    };
+  }
+  if (disp.assigned_rider_id !== rider.user_id) {
+    return { ok: false, code: 'not_owner', error: 'You are not assigned to this dispatch.' };
+  }
+  if (normalizeDispatchStatus(disp.status) === 'delivered') {
+    return { ok: true, alreadyDelivered: true, dispatch: disp };
+  }
+  if (normalizeDispatchStatus(disp.status) !== 'taken') {
+    return { ok: false, code: 'invalid_status', error: 'This dispatch is not currently active for delivery.' };
+  }
+  const nowIso = now.toISOString();
+  const updated = {
+    ...disp,
+    status: 'delivered',
+    delivered_at: nowIso,
+    completed_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    daily_dispatches: db.daily_dispatches.map((d, i) => (i === idx ? updated : d)),
+    dispatch_audit_logs: [
+      {
+        id: generateId('daud'),
+        dispatch_id: updated.id,
+        ramadan_day: Number(updated.ramadan_day),
+        cycle_date: updated.cycle_date,
+        hostel_id: updated.hostel_id,
+        event_type: 'delivered',
+        previous_status: 'taken',
+        new_status: 'delivered',
+        previous_rider_id: rider.user_id,
+        new_rider_id: rider.user_id,
+        meal_count_snapshot: updated.meal_count_snapshot,
+        actor_user_id: rider.user_id,
+        actor_role: 'rider',
+        reason: 'Marked delivered by assigned rider.',
+        created_at: nowIso,
+      },
+      ...(db.dispatch_audit_logs || []),
+    ],
+  });
+  return { ok: true, alreadyDelivered: false, dispatch: updated };
+}
+
+export async function fetchMyHostelDispatchStatus() {
+  if (!isUsingLiveSupabase() || !supabase) return null;
+  const { data, error } = await supabase.rpc('get_my_hostel_dispatch_status');
+  if (error || !data) return null;
+  remoteCache = {
+    ...remoteCache,
+    daily_dispatches: [data],
+  };
+  emitDataChange();
+  return data;
+}
+
+export function getReadyDispatchesForRider(now = new Date(), _localRiderUserId = null) {
   if (isUsingLiveSupabase()) {
     const snap = remoteCache.riderSnapshot;
     const resetTime =
@@ -4372,29 +5419,33 @@ export function getReadyDispatchesForRider(now = new Date()) {
     const startTime =
       snap.deliveryStartTime || remoteCache.app_settings?.delivery_start_time || '03:30';
     const lastRenewalMs = getLastDispatchRenewalMs(resetTime, now);
-    const activeReadyItems = (snap.readyItems || []).filter((item) => {
-      if (!item?.markedReadyAt) return false;
-      const ms = Date.parse(item.markedReadyAt);
-      return Number.isFinite(ms) && ms >= lastRenewalMs;
-    });
-    const serverRenewalMs = snap.lastRenewalAt ? Date.parse(snap.lastRenewalAt) : 0;
-    const completedValid = !serverRenewalMs || lastRenewalMs <= serverRenewalMs;
+    const activeCycleDate = getCurrentIstCycleDate(resetTime, now);
+    const validForCycle = (item) =>
+      !item?.cycleDate || String(item.cycleDate) >= activeCycleDate;
+    const availableDispatches = (snap.availableDispatches || []).filter(validForCycle);
+    const activeDeliveries = (snap.activeDeliveries || []).filter(validForCycle);
+    const deliveredToday = (snap.deliveredToday || []).filter(validForCycle);
     return {
       ...snap,
       deliveryStartTime: startTime,
       dispatchResetTime: resetTime,
       lastRenewalMs,
-      readyItems: activeReadyItems,
-      totalPackagesReady: activeReadyItems.reduce((sum, item) => sum + (Number(item.packagesCount) || 0), 0),
-      completedCount: completedValid ? Number(snap.completedCount) || 0 : 0,
+      availableDispatches,
+      activeDeliveries,
+      deliveredToday,
+      readyItems: availableDispatches,
+      totalPackagesReady: availableDispatches.reduce(
+        (sum, item) => sum + (Number(item.packagesCount) || 0),
+        0
+      ),
+      completedCount: deliveredToday.length,
     };
   }
 
   const db = readLocalDb();
-  const currentDay = Number(db.app_settings.current_ramadan_day);
+  const ctx = getLocalCurrentCycleContext(db, now);
   const startTime = db.app_settings.delivery_start_time || '03:30';
-  const resetTime = db.app_settings.dispatch_reset_time || '06:00';
-  const lastRenewalMs = getLastDispatchRenewalMs(resetTime, now);
+  const lastRenewalMs = getLastDispatchRenewalMs(ctx.resetTime, now);
   const groupByLocationId = new Map((db.stay_groups || []).map((g) => [g.location_hostel_id, g]));
   const approvedHostels = db.hostels.filter((h) => {
     if (h.status !== 'approved') return false;
@@ -4404,56 +5455,69 @@ export function getReadyDispatchesForRider(now = new Date()) {
   const allHostelMap = new Map(db.hostels.map((h) => [h.id, h]));
   const hostelMap = new Map(approvedHostels.map((h) => [h.id, h]));
 
-  const readyItems = [];
-  let completedCount = 0;
+  const availableDispatches = [];
+  const activeDeliveries = [];
+  const deliveredToday = [];
 
-  for (const disp of db.daily_dispatches) {
-    if (Number(disp.ramadan_day) !== currentDay) continue;
+  for (const disp of db.daily_dispatches || []) {
+    if (Number(disp.ramadan_day) !== ctx.currentRamadanDay) continue;
+    if (disp.cycle_date && String(disp.cycle_date) !== ctx.cycleDate) continue;
+    if (disp.cycle_closed_at) continue;
     const hostel = hostelMap.get(disp.hostel_id);
     if (!hostel) continue;
+    if (isDispatchRenewed(disp, ctx.resetTime, now)) continue;
 
-    if (isDispatchRenewed(disp, resetTime, now)) continue;
+    const normStatus = normalizeDispatchStatus(disp.status);
+    const payload = {
+      dispatchId: disp.id,
+      ramadanDay: ctx.currentRamadanDay,
+      cycleDate: disp.cycle_date || ctx.cycleDate,
+      status: normStatus,
+      markedReadyAt: disp.marked_ready_at,
+      claimedAt: disp.claimed_at || null,
+      deliveredAt: disp.delivered_at || disp.completed_at || null,
+      packagesCount: Number(disp.meal_count_snapshot) || 0,
+      hostel: {
+        id: hostel.id,
+        name: hostel.name,
+        address: hostel.address,
+        landmark: hostel.landmark,
+        pickup_phone: hostel.pickup_phone || '',
+        pickup_phone_2: hostel.pickup_phone_2 || '',
+        parent_hostel_id: hostel.parent_hostel_id || null,
+        parent_hostel_name: hostel.parent_hostel_id
+          ? allHostelMap.get(hostel.parent_hostel_id)?.name || null
+          : null,
+        location_scope: hostel.location_scope || 'directory',
+        lat: hostel.lat,
+        lng: hostel.lng,
+        notes: hostel.notes,
+      },
+    };
 
-    if (disp.status === 'completed') {
-      completedCount += 1;
-      continue;
-    }
-
-    if (disp.status === 'ready') {
-      readyItems.push({
-        dispatchId: disp.id,
-        ramadanDay: currentDay,
-        markedReadyAt: disp.marked_ready_at,
-        packagesCount: Number(disp.meal_count_snapshot) || 0,
-        hostel: {
-          id: hostel.id,
-          name: hostel.name,
-          address: hostel.address,
-          landmark: hostel.landmark,
-          pickup_phone: hostel.pickup_phone || '',
-          pickup_phone_2: hostel.pickup_phone_2 || '',
-          parent_hostel_id: hostel.parent_hostel_id || null,
-          parent_hostel_name: hostel.parent_hostel_id
-            ? allHostelMap.get(hostel.parent_hostel_id)?.name || null
-            : null,
-          location_scope: hostel.location_scope || 'directory',
-          lat: hostel.lat,
-          lng: hostel.lng,
-          notes: hostel.notes,
-        },
-      });
+    if (normStatus === 'ready' && !disp.assigned_rider_id) {
+      availableDispatches.push(payload);
+    } else if (normStatus === 'taken' && _localRiderUserId && disp.assigned_rider_id === _localRiderUserId) {
+      activeDeliveries.push(payload);
+    } else if (normStatus === 'delivered' && (!_localRiderUserId || disp.assigned_rider_id === _localRiderUserId)) {
+      deliveredToday.push(payload);
     }
   }
 
   return {
-    currentRamadanDay: currentDay,
+    currentRamadanDay: ctx.currentRamadanDay,
     ramadanStartDate: db.app_settings.ramadan_start_date,
     deliveryStartTime: startTime,
-    dispatchResetTime: resetTime,
+    dispatchResetTime: ctx.resetTime,
+    cycleDate: ctx.cycleDate,
+    cycleStartedAt: ctx.cycleStartedAt,
     lastRenewalMs,
-    readyItems,
-    totalPackagesReady: readyItems.reduce((sum, item) => sum + item.packagesCount, 0),
-    completedCount,
+    availableDispatches,
+    activeDeliveries,
+    deliveredToday,
+    readyItems: availableDispatches,
+    totalPackagesReady: availableDispatches.reduce((sum, item) => sum + item.packagesCount, 0),
+    completedCount: deliveredToday.length,
     totalApprovedHostels: approvedHostels.length,
   };
 }
@@ -5674,8 +6738,7 @@ export async function suspendGroup(groupId, reason = '') {
         ...remoteCache,
         stay_groups: remoteCache.stay_groups.map((g) => (g.id === groupId ? data : g)),
       };
-      emitDataChange('rider_sync');
-      void broadcastSyncSignal('rider_sync');
+      emitDataChange('dispatch_sync');
     }
     return data;
   }
@@ -5710,8 +6773,7 @@ export async function reinstateGroup(groupId) {
         ...remoteCache,
         stay_groups: remoteCache.stay_groups.map((g) => (g.id === groupId ? data : g)),
       };
-      emitDataChange('rider_sync');
-      void broadcastSyncSignal('rider_sync');
+      emitDataChange('dispatch_sync');
     }
     return data;
   }

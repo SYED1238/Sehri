@@ -27,21 +27,27 @@ export function GoogleLogoIcon({ className = 'h-5 w-5 shrink-0' }) {
 const BADGE_STYLES = {
   approved: 'border-[#B9DBC9] bg-[#EAF6EF] text-[#17593A]',
   ready: 'border-[#E66B50]/45 bg-[#E66B50]/14 text-[#B64D36]',
+  taken: 'border-[#D9822B]/45 bg-[#FFF4E2] text-[#9A5810]',
+  delivered: 'border-[#DFD5C5] bg-[#191817] text-[#FAF7F1]',
   completed: 'border-[#DFD5C5] bg-[#191817] text-[#FAF7F1]',
   pending: 'border-[#F3B34F]/55 bg-[#F3B34F]/18 text-[#8B5A12]',
   preparing: 'border-[#DFD5C5] bg-[#EDE5D8] text-[#5C544D]',
   rejected: 'border-[#E66B50]/45 bg-[#FCEAE6] text-[#9E3520]',
+  suspended: 'border-[#DC2626]/40 bg-[#FEF2F2] text-[#991B1B]',
   student: 'border-[#DFD5C5] bg-[#FAF7F1] text-[#24211E]',
   guide: 'border-[#E66B50]/35 bg-[#FFF2EE] text-[#B64D36]',
 };
 
 const BADGE_LABELS = {
   approved: 'Approved',
-  ready: 'Ready for Rider',
-  completed: 'Completed',
+  ready: 'Available for Pickup',
+  taken: 'On the Way',
+  delivered: 'Delivered',
+  completed: 'Delivered',
   pending: 'Pending Approval',
   preparing: 'Preparing',
   rejected: 'Not Approved',
+  suspended: 'Suspended',
   student: 'Student',
   guide: 'Guide',
 };
@@ -55,7 +61,7 @@ export function StatusBadge({ status, label, className = '' }) {
     <span
       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-0.5 text-[11px] font-bold tracking-[0.01em] ${style} ${className}`}
     >
-      {key === 'ready' || key === 'pending' ? (
+      {key === 'ready' || key === 'pending' || key === 'taken' ? (
         <span
           className={`fb-pulse-dot h-1.5 w-1.5 shrink-0 rounded-full ${
             key === 'ready' ? 'bg-[#E66B50]' : 'bg-[#D9822B]'

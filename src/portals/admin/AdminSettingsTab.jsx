@@ -2,9 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Calendar,
   Clock,
-  Eye,
-  EyeOff,
-  KeyRound,
   Megaphone,
   Percent,
   RotateCcw,
@@ -24,8 +21,6 @@ export function AdminSettingsTab({
   onUpdateSettings,
   onResetDemoData,
 }) {
-  const [riderPin, setRiderPin] = useState(liveSupabase ? '' : settings.rider_pin || '1234');
-  const [showPin, setShowPin] = useState(false);
   const [dirtyFields, setDirtyFields] = useState({});
   const [settingsError, setSettingsError] = useState('');
   const [startDate, setStartDate] = useState(settings.ramadan_start_date || '2026-12-04');
@@ -48,7 +43,6 @@ export function AdminSettingsTab({
   const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
-    if (!liveSupabase && !dirtyFields.riderPin) setRiderPin(settings.rider_pin || '1234');
     if (!dirtyFields.startDate) setStartDate(settings.ramadan_start_date || '2026-12-04');
     if (!dirtyFields.currentDay) setCurrentDay(settings.current_ramadan_day || 14);
     if (!dirtyFields.cutoffTime) setCutoffTime(settings.daily_cutoff_time || '21:00');
@@ -67,9 +61,7 @@ export function AdminSettingsTab({
       setPlayStoreUrl(settings.play_store_url || DEFAULT_PLAY_STORE_URL);
     }
   }, [
-    liveSupabase,
     dirtyFields,
-    settings.rider_pin,
     settings.ramadan_start_date,
     settings.current_ramadan_day,
     settings.daily_cutoff_time,
@@ -86,15 +78,6 @@ export function AdminSettingsTab({
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
     setSettingsError('');
-    const trimmedPin = riderPin.trim();
-    if (trimmedPin && !/^[0-9]{4,10}$/.test(trimmedPin)) {
-      setSettingsError('Rider PIN must be 4 to 10 digits only.');
-      return;
-    }
-    if (!liveSupabase && !trimmedPin) {
-      setSettingsError('Rider PIN is required (4 to 10 digits).');
-      return;
-    }
     const cleanPlayUrl = playStoreUrl.trim() || DEFAULT_PLAY_STORE_URL;
     try {
       const parsed = new URL(cleanPlayUrl);
@@ -114,13 +97,9 @@ export function AdminSettingsTab({
       enable_android_browser_gate: Boolean(enableAndroidGate),
       play_store_url: cleanPlayUrl,
     };
-    if (trimmedPin) {
-      payload.rider_pin = trimmedPin;
-    }
     const saved = await onUpdateSettings(payload);
     if (saved !== false) {
       setDirtyFields({});
-      if (liveSupabase && trimmedPin) setRiderPin('');
     }
   };
 
@@ -133,7 +112,9 @@ export function AdminSettingsTab({
             Ramadan Calendar &amp; Kitchen Controls
           </h2>
           <p className="text-xs text-[#5C544D]">
-            Configure the active Ramadan day, cutoff deadline, buffer %, and volunteer Rider PIN.
+            Configure the active Ramadan day, cutoff deadline, safety buffer %, and daily dispatch
+            reset schedule. Rider access is managed individually via Google Sign-In in the Riders
+            tab.
           </p>
         </div>
 
@@ -262,40 +243,6 @@ export function AdminSettingsTab({
             {' → '}
             <strong className="text-[#17593A]">Renews {formatTime12h(dispatchResetTime)} IST</strong>
           </span>
-        </div>
-
-        <div className="rounded-[22px] border border-[#DFD5C5] bg-[#EDE5D8] p-4 space-y-2">
-          <label className="flex items-center gap-1.5 font-display text-xs font-extrabold text-[#191817]">
-            <KeyRound className="h-3.5 w-3.5 text-[#E66B50]" />
-            <span>Rider Portal Access PIN</span>
-          </label>
-          <p className="text-xs text-[#5C544D]">
-            Share this PIN with volunteer delivery drivers. Updating it immediately requires the
-            new PIN in the Rider Portal.
-          </p>
-          <div className="flex items-center gap-2">
-            <input
-              type={showPin ? 'text' : 'password'}
-              inputMode="numeric"
-              value={riderPin}
-              onChange={(e) => {
-                markDirty('riderPin');
-                setRiderPin(e.target.value.replace(/\D/g, '').slice(0, 10));
-              }}
-              placeholder={liveSupabase ? 'Leave blank to keep current PIN' : '4–10 digits'}
-              maxLength={10}
-              className="fb-input w-56 font-extrabold tracking-widest tabular-nums"
-              required={!liveSupabase}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPin((v) => !v)}
-              className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full border border-[#DFD5C5] bg-[#FFFFFF] text-[#191817] hover:bg-[#FAF7F1]"
-              aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
-            >
-              {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
-          </div>
         </div>
 
         {/* Live Kitchen / Operational Notice Broadcast */}

@@ -51,7 +51,6 @@ class RootErrorBoundary extends Component {
           window.localStorage.removeItem(k);
         }
       });
-      window.sessionStorage.removeItem('markaz_sehri_rider_pin_session_v1');
       window.location.replace(isTwa ? '/?app=android' : '/');
     } catch {
       window.location.reload();

@@ -34,7 +34,7 @@ export function HiddenPortalsModal({ open, onClose }) {
               <p className="font-display text-sm font-extrabold text-[#191817]">
                 Rider Sign In
               </p>
-              <p className="text-xs text-[#5C544D]">PIN-locked volunteer delivery view</p>
+              <p className="text-xs text-[#5C544D]">Google Sign-In volunteer rider portal</p>
             </div>
           </div>
           <ArrowRight className="h-4 w-4 shrink-0 text-[#82786F]" />

@@ -657,7 +657,7 @@ export function createInitialSeedData() {
     },
   ];
 
-  // Historical completed dispatches for Days 1..13; Day 14 starts fresh ('preparing')
+  // Historical delivered dispatches for Days 1..13; Day 14 starts fresh ('preparing')
   const daily_dispatches = [];
   const baseCounts = {
     'hostel-1': 103,
@@ -669,13 +669,24 @@ export function createInitialSeedData() {
     'hostel-6': 79,
   };
   for (let day = 1; day <= 13; day++) {
+    const cycleDate = `2026-12-${String(3 + day).padStart(2, '0')}`;
+    const nextCycleDate = `2026-12-${String(4 + day).padStart(2, '0')}`;
     for (const [hostelId, count] of Object.entries(baseCounts)) {
       daily_dispatches.push({
         id: `disp-${day}-${hostelId}`,
         ramadan_day: day,
+        cycle_date: cycleDate,
+        cycle_started_at: `${cycleDate}T00:30:00.000Z`,
+        cycle_closed_at: `${nextCycleDate}T00:30:00.000Z`,
         hostel_id: hostelId,
-        status: 'completed',
-        marked_ready_at: `2026-12-${String(3 + day).padStart(2, '0')}T22:15:00.000Z`,
+        status: 'delivered',
+        marked_ready_at: `${cycleDate}T22:15:00.000Z`,
+        claimed_at: `${cycleDate}T22:20:00.000Z`,
+        delivered_at: `${cycleDate}T22:50:00.000Z`,
+        completed_at: `${cycleDate}T22:50:00.000Z`,
+        snapshot_locked_at: `${cycleDate}T22:15:00.000Z`,
+        assigned_rider_id: null,
+        assigned_rider_profile_id: null,
         meal_count_snapshot: count,
       });
     }
@@ -688,7 +699,6 @@ export function createInitialSeedData() {
     delivery_start_time: '03:30',
     dispatch_reset_time: '06:00',
     buffer_percentage: 5,
-    rider_pin: '1234',
     authorized_admin_emails: ['admin@markaz.org'],
     announcement: '',
     enable_android_browser_gate: false,
@@ -801,6 +811,10 @@ export function createInitialSeedData() {
     users: enrichedUsers,
     availability_overrides,
     daily_dispatches,
+    rider_profiles: [],
+    rider_status_audit_logs: [],
+    dispatch_audit_logs: [],
+    dispatch_cycle_resets: [],
     app_settings,
     deletion_requests,
     inventory_categories,

@@ -72,6 +72,35 @@ export function isPastDailyCutoff(dailyCutoffTime, now = new Date()) {
 /**
  * Determine whether a recipient can toggle availability for a given Ramadan day.
  */
+export function normalizeDispatchStatus(status) {
+  const s = String(status || 'preparing').trim().toLowerCase();
+  if (s === 'completed') return 'delivered';
+  if (s === 'preparing' || s === 'ready' || s === 'taken' || s === 'delivered') return s;
+  return 'preparing';
+}
+
+export function normalizeMobileNumber(raw) {
+  const trimmed = String(raw || '').trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  if (hasPlus) {
+    if (digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0')) {
+      return `+${digits}`;
+    }
+    return '';
+  }
+  if (digits.length === 10 && /^[6-9]/.test(digits)) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0') && /^[6-9]/.test(digits.slice(1))) {
+    return `+91${digits.slice(1)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  if (digits.length >= 10 && digits.length <= 15 && !digits.startsWith('0')) {
+    return `+${digits}`;
+  }
+  return '';
+}
+
 export function getDayToggleEligibility({
   ramadanDay,
   currentRamadanDay,
@@ -83,7 +112,12 @@ export function getDayToggleEligibility({
   }
 
   if (ramadanDay === currentRamadanDay) {
-    if (dispatchStatus === 'ready' || dispatchStatus === 'completed') {
+    const normalizedStatus = normalizeDispatchStatus(dispatchStatus);
+    if (
+      normalizedStatus === 'ready' ||
+      normalizedStatus === 'taken' ||
+      normalizedStatus === 'delivered'
+    ) {
       return {
         allowed: false,
         state: 'dispatched',
@@ -206,15 +240,28 @@ export function getNextDispatchRenewalMs(dispatchResetTime = '06:00', now = new 
   return getLastDispatchRenewalMs(dispatchResetTime, now) + 86400000;
 }
 
+export function getCurrentIstCycleDate(dispatchResetTime = '06:00', now = new Date()) {
+  const renewalMs = getLastDispatchRenewalMs(dispatchResetTime, now);
+  return getIstDateString(new Date(renewalMs));
+}
+
 /**
  * Returns true if a dispatch row's status has aged past the daily renewal time.
  */
 export function isDispatchRenewed(dispatch, dispatchResetTime = '06:00', now = new Date()) {
   if (!dispatch || dispatch.status === 'preparing') return false;
+  if (dispatch.cycle_closed_at) return true;
+  if (dispatch.cycle_date) {
+    const activeCycleDate = getCurrentIstCycleDate(dispatchResetTime, now);
+    if (String(dispatch.cycle_date) < activeCycleDate) return true;
+  }
+  const normalizedStatus = normalizeDispatchStatus(dispatch.status);
   const referenceIso =
-    dispatch.status === 'completed'
-      ? dispatch.completed_at || dispatch.marked_ready_at
-      : dispatch.marked_ready_at;
+    normalizedStatus === 'delivered'
+      ? dispatch.delivered_at || dispatch.completed_at || dispatch.marked_ready_at
+      : normalizedStatus === 'taken'
+        ? dispatch.claimed_at || dispatch.marked_ready_at
+        : dispatch.marked_ready_at;
   if (!referenceIso) return false;
   const refMs = Date.parse(referenceIso);
   if (Number.isNaN(refMs)) return false;
@@ -236,8 +283,14 @@ export function resolveEffectiveDispatch(dispatch, { currentRamadanDay, dispatch
     ...dispatch,
     status: 'preparing',
     marked_ready_at: null,
+    claimed_at: null,
+    delivered_at: null,
     completed_at: null,
+    assigned_rider_id: null,
+    assigned_rider_profile_id: null,
+    assigned_rider: null,
     meal_count_snapshot: null,
+    snapshot_locked_at: null,
     renewedFrom: dispatch.status,
   };
 }

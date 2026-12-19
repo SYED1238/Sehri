@@ -1,22 +1,26 @@
-import React from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   BellRing,
   Building2,
   Calendar,
-  CheckCheck,
   CheckCircle2,
   ChefHat,
-  Copy,
+  Clock,
   CornerDownRight,
-  Download,
+  History,
+  Loader2,
+  Package,
   PackageCheck,
-  Printer,
+  Phone,
   RotateCcw,
   Truck,
+  Undo2,
   UserCheck,
   UserMinus,
 } from 'lucide-react';
-import { StatusBadge } from '../../components/GlassUI';
+import { GlassModal, StatusBadge } from '../../components/GlassUI';
 import {
   formatTime12h,
   formatTimestampTime,
@@ -24,117 +28,341 @@ import {
   getGregorianDateForRamadanDay,
 } from '../../utils/dateUtils';
 
-function escapeCsvCell(value) {
-  let str = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
+function RiderChipAvatar({ rider }) {
+  const [failed, setFailed] = useState(false);
+  const initial = String(rider?.full_name || 'R').trim().charAt(0).toUpperCase();
+  if (rider?.profile_photo_url && !failed) {
+    return (
+      <img
+        src={rider.profile_photo_url}
+        alt={rider.full_name || 'Assigned rider'}
+        onError={() => setFailed(true)}
+        referrerPolicy="no-referrer"
+        className="h-9 w-9 shrink-0 rounded-full border border-[#DFD5C5] object-cover"
+      />
+    );
   }
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#191817] font-display text-xs font-extrabold text-[#F3B34F]"
+    >
+      {initial}
+    </span>
+  );
+}
+
+function formatFullTimestamp(iso) {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/**
+ * Touch-friendly swipe-right track paired with an accessible desktop/keyboard button
+ * to move a single hostel from Preparing -> Ready to Dispatch.
+ */
+function PreparingHostelCard({ row, isInteractive, busy, onSendReady }) {
+  const {
+    hostel,
+    parentHostel,
+    approvedResidents,
+    activeCount,
+    skippedCount,
+    packagesToPack,
+    dispatch,
+  } = row;
+  const trackRef = useRef(null);
+  const startXRef = useRef(null);
+  const maxSlideRef = useRef(160);
+  const [dragX, setDragX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+
+  const canSwipe = isInteractive && !busy;
+
+  const handlePointerDown = (e) => {
+    if (!canSwipe) return;
+    const rect = trackRef.current?.getBoundingClientRect();
+    maxSlideRef.current = Math.max(100, (rect?.width || 240) - 52);
+    startXRef.current = e.clientX;
+    setDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore unsupported capture
+    }
+  };
+
+  const handlePointerMove = (e) => {
+    if (!dragging || startXRef.current === null) return;
+    const delta = Math.max(0, Math.min(maxSlideRef.current, e.clientX - startXRef.current));
+    setDragX(delta);
+  };
+
+  const finishDrag = () => {
+    if (!dragging) return;
+    const threshold = Math.max(96, maxSlideRef.current * 0.72);
+    const shouldTrigger = canSwipe && dragX >= threshold;
+    setDragging(false);
+    startXRef.current = null;
+    setDragX(0);
+    if (shouldTrigger) {
+      void onSendReady(hostel.id, hostel.name, packagesToPack);
+    }
+  };
+
+  const pct = maxSlideRef.current > 0 ? Math.min(100, Math.round((dragX / maxSlideRef.current) * 100)) : 0;
+
+  return (
+    <article
+      className={`rounded-[24px] border border-[#DFD5C5] bg-[#FFFFFF] p-4 sm:p-5 shadow-xs space-y-3.5 transition ${
+        parentHostel ? 'border-l-4 border-l-[#F3B34F]' : ''
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {parentHostel ? (
+              <CornerDownRight className="h-4 w-4 shrink-0 text-[#E66B50]" />
+            ) : null}
+            <h4 className="font-display text-base font-extrabold text-[#191817]">
+              {hostel.name}
+            </h4>
+            {row.isGroupLocation ? (
+              <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.04em] text-[#F3B34F] uppercase">
+                Group Stay
+              </span>
+            ) : null}
+            {dispatch?.renewedFrom ? (
+              <span className="rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2 py-0.5 text-[10px] font-bold text-[#17593A]">
+                Fresh cycle
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-xs text-[#5C544D]">
+            {parentHostel ? (
+              <span className="font-bold text-[#8B5A12]">Under {parentHostel.name} • </span>
+            ) : null}
+            {hostel.landmark || hostel.address}
+          </p>
+          {hostel.pickup_phone ? (
+            <p className="mt-0.5 text-[11px] font-semibold text-[#82786F] tabular-nums">
+              Pickup contact: {hostel.pickup_phone}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="shrink-0 rounded-[18px] bg-[#191817] px-4 py-2 text-center text-[#FAF7F1]">
+          <span className="block text-[9.5px] font-bold tracking-[0.1em] text-[#F3B34F] uppercase">
+            Packages
+          </span>
+          <span className="block font-display text-xl font-extrabold tabular-nums">
+            {packagesToPack}
+          </span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2 rounded-[16px] border border-[#DFD5C5]/80 bg-[#F5F0E7] p-2.5 text-center">
+        <div>
+          <span className="block text-[10px] font-bold text-[#5C544D]">Approved</span>
+          <span className="text-sm font-bold text-[#191817] tabular-nums">{approvedResidents}</span>
+        </div>
+        <div>
+          <span className="block text-[10px] font-bold text-[#17593A]">Available</span>
+          <span className="text-sm font-extrabold text-[#17593A] tabular-nums">{activeCount}</span>
+        </div>
+        <div>
+          <span className="block text-[10px] font-bold text-[#82786F]">Skipped</span>
+          <span className="text-sm font-bold text-[#5C544D] tabular-nums">{skippedCount}</span>
+        </div>
+      </div>
+
+      {isInteractive ? (
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          {/* Touch-friendly Swipe to Ready track */}
+          <div
+            ref={trackRef}
+            className={`relative flex h-11 flex-1 touch-pan-y select-none items-center overflow-hidden rounded-full border border-[#DFD5C5] bg-[#EDE5D8] sm:hidden ${
+              busy ? 'opacity-60' : ''
+            }`}
+            aria-hidden="true"
+          >
+            <div
+              className="pointer-events-none absolute inset-y-0 left-0 bg-[#E66B50]/25 transition-all"
+              style={{ width: `${Math.max(12, pct)}%` }}
+            />
+            <span className="pointer-events-none w-full pl-12 pr-4 text-center text-[11px] font-extrabold tracking-[0.04em] text-[#5C544D] uppercase">
+              {busy ? 'Sending...' : 'Swipe right → Ready'}
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={finishDrag}
+              onPointerCancel={finishDrag}
+              style={{
+                transform: `translateX(${dragX}px)`,
+                transition: dragging ? 'none' : 'transform 220ms cubic-bezier(0.22,1,0.36,1)',
+              }}
+              className="absolute left-1 flex h-9 w-9 cursor-grab items-center justify-center rounded-full bg-[#E66B50] text-[#FAF7F1] shadow-sm active:cursor-grabbing"
+            >
+              {busy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <ArrowRight className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+
+          {/* Accessible desktop & keyboard primary action */}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onSendReady(hostel.id, hostel.name, packagesToPack)}
+            className="fb-btn-coral min-h-[44px] w-full px-5 py-2 text-xs sm:ml-auto sm:w-auto"
+          >
+            {busy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Truck className="h-4 w-4" />
+            )}
+            <span>{busy ? 'Locking Snapshot...' : 'Send to Ready to Dispatch'}</span>
+          </button>
+        </div>
+      ) : (
+        <p className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3.5 py-2 text-center text-[11px] font-semibold text-[#82786F]">
+          Read-only preview — switch to Today to send dispatches
+        </p>
+      )}
+    </article>
+  );
 }
 
 export function AdminDashboardTab({
   selectedDay,
+  selectedCycleDate,
+  cycleHistory = [],
   onSelectDay,
+  onSelectCycleDate,
   settings,
   summary,
-  onSetDispatchStatus,
-  onMarkAllReady,
+  onSendHostelToReady,
+  onReleaseDispatch,
+  onReopenDeliveredDispatch,
   onOpenApprovals,
-  onNotify,
 }) {
+  const [section, setSection] = useState('preparing'); // 'preparing' | 'ready' | 'delivered'
+  const [busyHostelId, setBusyHostelId] = useState('');
+  const [releaseModal, setReleaseModal] = useState(null); // row
+  const [releaseReason, setReleaseReason] = useState('');
+  const [reopenModal, setReopenModal] = useState(null); // row
+  const [reopenReason, setReopenReason] = useState('');
+  const [modalBusy, setModalBusy] = useState(false);
+
   const currentDay = Number(settings.current_ramadan_day) || 14;
   const dateInfo = getGregorianDateForRamadanDay(settings.ramadan_start_date, selectedDay);
-  const isToday = selectedDay === currentDay;
-  const hasPreparing = summary.rows.some((r) => r.dispatch.status === 'preparing');
+  const isToday = selectedDay === currentDay && !summary.isHistorical;
   const deliveryWindow = getDeliveryWindowStatus(
     settings.delivery_start_time,
     settings.dispatch_reset_time
   );
 
-  const handleCopyWhatsAppSummary = async () => {
-    const lines = [
-      `*Markaz Sehri Dispatch — Ramadan Day ${selectedDay} (${dateInfo.fullLabel})*`,
-      `Active Today: ${summary.totalActiveToday} | Total Packets (+${summary.bufferPercentage}%): *${summary.totalPackagesToCook}*`,
-      '',
-      ...summary.rows.map((r) => {
-        const prefix = r.parentHostel ? `  ↳ [Beside ${r.parentHostel.name}] ` : '• ';
-        const groupTag = r.isGroupLocation ? ' [Group Stay]' : '';
-        const pkgs =
-          r.dispatch.status !== 'preparing' && r.dispatch.meal_count_snapshot !== null
-            ? r.dispatch.meal_count_snapshot
-            : r.packagesToPack;
-        const phone = r.hostel.pickup_phone ? ` (${r.hostel.pickup_phone})` : '';
-        return `${prefix}${r.hostel.name}${groupTag}: *${pkgs} pkgs* [${r.dispatch.status.toUpperCase()}]${phone}`;
-      }),
-    ];
-    const text = lines.join('\n');
+  const preparingRows = useMemo(
+    () => summary.rows.filter((r) => r.dispatch.status === 'preparing'),
+    [summary.rows]
+  );
+  const availableReadyRows = useMemo(
+    () => summary.rows.filter((r) => r.dispatch.status === 'ready'),
+    [summary.rows]
+  );
+  const onTheWayRows = useMemo(
+    () => summary.rows.filter((r) => r.dispatch.status === 'taken'),
+    [summary.rows]
+  );
+  const deliveredRows = useMemo(
+    () => summary.rows.filter((r) => r.dispatch.status === 'delivered' || r.dispatch.status === 'completed'),
+    [summary.rows]
+  );
+
+  const readySectionTotal = availableReadyRows.length + onTheWayRows.length;
+
+  const dayCycles = useMemo(
+    () => cycleHistory.filter((c) => Number(c.ramadan_day) === Number(selectedDay)),
+    [cycleHistory, selectedDay]
+  );
+
+  const handleSendReady = async (hostelId) => {
+    if (busyHostelId) return;
+    setBusyHostelId(hostelId);
     try {
-      await navigator.clipboard.writeText(text);
-      onNotify?.('WhatsApp kitchen & dispatch summary copied to clipboard!', 'success');
-    } catch {
-      onNotify?.('Clipboard unavailable — please use Export CSV or Print Sheet.', 'error');
+      await onSendHostelToReady(hostelId);
+    } finally {
+      setBusyHostelId('');
     }
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'Ramadan Day',
-      'Date',
-      'Hostel Name',
-      'Parent Hostel',
-      'Approved Residents',
-      'Active Today (ON)',
-      'Skipped (OFF)',
-      'Packages to Pack',
-      'Dispatch Status',
-      'Main Pickup Phone',
-      '2nd Pickup Phone',
-      'Address',
-      'Landmark',
-    ];
-    const dataRows = summary.rows.map((r) => {
-      const pkgs =
-        r.dispatch.status !== 'preparing' && r.dispatch.meal_count_snapshot !== null
-          ? r.dispatch.meal_count_snapshot
-          : r.packagesToPack;
-      return [
-        selectedDay,
-        dateInfo.iso,
-        r.hostel.name,
-        r.parentHostel?.name || '',
-        r.approvedResidents,
-        r.activeCount,
-        r.skippedCount,
-        pkgs,
-        r.dispatch.status,
-        r.hostel.pickup_phone || '',
-        r.hostel.pickup_phone_2 || '',
-        r.hostel.address,
-        r.hostel.landmark,
-      ];
-    });
-    const csvContent = [headers, ...dataRows]
-      .map((row) => row.map(escapeCsvCell).join(','))
-      .join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `markaz-sehri-day-${selectedDay}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onNotify?.(`Downloaded markaz-sehri-day-${selectedDay}.csv`, 'success');
+  const handleConfirmRelease = async () => {
+    if (!releaseModal || modalBusy) return;
+    setModalBusy(true);
+    try {
+      const ok = await onReleaseDispatch(releaseModal.dispatch.id, releaseReason.trim());
+      if (ok !== false) {
+        setReleaseModal(null);
+        setReleaseReason('');
+      }
+    } finally {
+      setModalBusy(false);
+    }
   };
+
+  const handleConfirmReopen = async () => {
+    if (!reopenModal || modalBusy) return;
+    if (reopenReason.trim().length < 5) return;
+    setModalBusy(true);
+    try {
+      const ok = await onReopenDeliveredDispatch(reopenModal.dispatch.id, reopenReason.trim());
+      if (ok !== false) {
+        setReopenModal(null);
+        setReopenReason('');
+      }
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const sectionTabs = [
+    {
+      id: 'preparing',
+      label: 'Preparing',
+      count: preparingRows.length,
+      icon: ChefHat,
+    },
+    {
+      id: 'ready',
+      label: 'Ready to Dispatch',
+      count: readySectionTotal,
+      icon: Truck,
+      subBadge: onTheWayRows.length > 0 ? `${onTheWayRows.length} on way` : null,
+    },
+    {
+      id: 'delivered',
+      label: 'Delivered',
+      count: deliveredRows.length,
+      icon: PackageCheck,
+    },
+  ];
 
   return (
     <div className="space-y-5">
       {/* Day Selector Bar */}
-      <div className="glass-card no-print rounded-[26px] p-4 sm:p-5">
+      <div className="glass-card rounded-[26px] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#EDE5D8] text-[#E66B50]">
@@ -147,7 +375,11 @@ export function AdminDashboardTab({
                 </h2>
                 {isToday ? (
                   <span className="rounded-full bg-[#E66B50] px-2.5 py-0.5 text-[10px] font-extrabold text-[#FAF7F1] uppercase">
-                    Today
+                    Today • Live Cycle
+                  </span>
+                ) : summary.isHistorical ? (
+                  <span className="rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-2.5 py-0.5 text-[10px] font-extrabold text-[#5C544D] uppercase">
+                    Historical (Read-Only)
                   </span>
                 ) : selectedDay === currentDay + 1 ? (
                   <span className="rounded-full bg-[#F3B34F] px-2.5 py-0.5 text-[10px] font-extrabold text-[#191817] uppercase">
@@ -157,6 +389,7 @@ export function AdminDashboardTab({
               </div>
               <p className="text-xs font-medium text-[#5C544D]">
                 {dateInfo.fullLabel} • Safety buffer: +{summary.bufferPercentage}%
+                {summary.cycleDate ? ` • Cycle: ${summary.cycleDate}` : ''}
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
                 <span
@@ -174,13 +407,8 @@ export function AdminDashboardTab({
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#EDE5D8] px-2.5 py-0.5 text-[#5C544D]">
                   <RotateCcw className="h-3 w-3 text-[#E66B50]" />
-                  <span>Renews {formatTime12h(settings.dispatch_reset_time || '06:00')} IST</span>
+                  <span>Resets {formatTime12h(settings.dispatch_reset_time || '06:00')} IST</span>
                 </span>
-                {isToday && summary.renewedHostelsCount > 0 ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2.5 py-0.5 text-[#17593A]">
-                    {summary.renewedHostelsCount} auto-renewed
-                  </span>
-                ) : null}
               </div>
             </div>
           </div>
@@ -188,9 +416,12 @@ export function AdminDashboardTab({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onSelectDay(currentDay)}
+              onClick={() => {
+                onSelectDay(currentDay);
+                onSelectCycleDate?.(null);
+              }}
               className={`cursor-pointer rounded-full px-4 py-2 text-xs font-bold transition ${
-                selectedDay === currentDay
+                selectedDay === currentDay && !selectedCycleDate
                   ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
                   : 'border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] hover:bg-[#E5DAC8]'
               }`}
@@ -200,7 +431,10 @@ export function AdminDashboardTab({
             {currentDay < 30 ? (
               <button
                 type="button"
-                onClick={() => onSelectDay(currentDay + 1)}
+                onClick={() => {
+                  onSelectDay(currentDay + 1);
+                  onSelectCycleDate?.(null);
+                }}
                 className={`cursor-pointer rounded-full px-4 py-2 text-xs font-bold transition ${
                   selectedDay === currentDay + 1
                     ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
@@ -213,7 +447,10 @@ export function AdminDashboardTab({
             <select
               aria-label="Select Ramadan Day"
               value={selectedDay}
-              onChange={(e) => onSelectDay(Number(e.target.value))}
+              onChange={(e) => {
+                onSelectDay(Number(e.target.value));
+                onSelectCycleDate?.(null);
+              }}
               className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none"
             >
               {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => {
@@ -226,12 +463,28 @@ export function AdminDashboardTab({
                 );
               })}
             </select>
+
+            {dayCycles.length > 1 ? (
+              <select
+                aria-label="Select Dispatch Cycle"
+                value={selectedCycleDate || summary.cycleDate || ''}
+                onChange={(e) => onSelectCycleDate?.(e.target.value || null)}
+                className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none"
+              >
+                {dayCycles.map((cyc) => (
+                  <option key={`${cyc.ramadan_day}:${cyc.cycle_date}`} value={cyc.cycle_date}>
+                    Cycle {cyc.cycle_date}
+                    {cyc.is_current ? ' (Active)' : ' (History)'}
+                  </option>
+                ))}
+              </select>
+            ) : null}
           </div>
         </div>
       </div>
 
-      {/* 4 KPI Cards (FoodBliz Editorial Mix: Ivory, Dark Coral Highlight, Cream, Ivory) */}
-      <div className="no-print grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {/* 4 KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="glass-card fb-hover-card rounded-[24px] p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <span className="text-[10.5px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
@@ -316,7 +569,7 @@ export function AdminDashboardTab({
 
       {/* Suspended Group Locations Notice */}
       {summary.suspendedGroupLocationsCount > 0 ? (
-        <div className="no-print flex items-center gap-2 rounded-[20px] border border-[#F3B34F]/70 bg-[#FFF7E6] px-4 py-3 text-xs font-semibold text-[#8B5A12]">
+        <div className="flex items-center gap-2 rounded-[20px] border border-[#F3B34F]/70 bg-[#FFF7E6] px-4 py-3 text-xs font-semibold text-[#8B5A12]">
           <BellRing className="h-4 w-4 shrink-0 text-[#D9822B]" />
           <span>
             {summary.suspendedGroupLocationsCount} suspended Group Stay location(s) are currently
@@ -325,390 +578,537 @@ export function AdminDashboardTab({
         </div>
       ) : null}
 
-      {/* Dispatch Control & Kitchen Packing Table */}
-      <div className="glass-card no-print rounded-[28px] p-4 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* EXACTLY THREE PRIMARY KITCHEN DISPATCH SECTIONS */}
+      <section className="glass-card rounded-[28px] p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="font-display text-base font-extrabold text-[#191817] sm:text-lg">
-              Per-Hostel Kitchen Packing &amp; Rider Dispatch
+              Kitchen Dispatch Board
             </h3>
             <p className="text-xs text-[#5C544D]">
               {isToday
-                ? 'Marking a hostel Ready immediately dispatches its locked meal count to the Rider Portal.'
-                : `Previewing Day ${selectedDay} packing plan. Switch to Today (Day ${currentDay}) for live rider dispatch.`}
+                ? 'Send each hostel individually when packed. Package snapshots lock server-side for rider pickup.'
+                : `Previewing ${summary.isHistorical ? 'historical' : 'upcoming'} cycle (read-only). Switch to Today (Day ${currentDay}) for live dispatch control.`}
             </p>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyWhatsAppSummary}
-              className="fb-btn-cream py-2 text-xs"
-              title="Copy formatted WhatsApp packing summary"
-            >
-              <Copy className="h-3.5 w-3.5 text-[#17593A]" />
-              <span>WhatsApp Summary</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="fb-btn-cream py-2 text-xs"
-              title="Download CSV sheet"
-            >
-              <Download className="h-3.5 w-3.5 text-[#E66B50]" />
-              <span>CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="fb-btn-cream py-2 text-xs"
-              title="Print physical kitchen packing sheet"
-            >
-              <Printer className="h-3.5 w-3.5 text-[#191817]" />
-              <span>Print Sheet</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!hasPreparing}
-              onClick={() => onMarkAllReady(selectedDay)}
-              className="fb-btn-coral text-xs"
-            >
-              <CheckCheck className="h-4 w-4" />
-              <span>Mark All Hostels Ready</span>
-            </button>
-          </div>
+          {summary.isHistorical ? (
+            <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1 text-[11px] font-bold text-[#5C544D]">
+              <History className="h-3.5 w-3.5" />
+              <span>Historical Cycle</span>
+            </span>
+          ) : null}
         </div>
 
-        {/* Desktop Table */}
-        <div className="hidden overflow-x-auto lg:block">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-[#DFD5C5] text-[11px] font-bold tracking-[0.1em] text-[#5C544D] uppercase">
-                <th className="py-3 pr-4">Hostel Name</th>
-                <th className="px-3 py-3 text-right">Approved</th>
-                <th className="px-3 py-3 text-right">Active (ON)</th>
-                <th className="px-3 py-3 text-right">Skipped (OFF)</th>
-                <th className="px-3 py-3 text-right">Packages</th>
-                <th className="px-3 py-3">Dispatch Status</th>
-                <th className="py-3 pl-3 text-right">Dispatch Control</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#DFD5C5]/75">
-              {summary.rows.map((row) => {
-                const {
-                  hostel,
-                  parentHostel,
-                  approvedResidents,
-                  activeCount,
-                  skippedCount,
-                  packagesToPack,
-                  dispatch,
-                } = row;
-                const lockedPackages =
-                  dispatch.status !== 'preparing' && dispatch.meal_count_snapshot !== null
-                    ? dispatch.meal_count_snapshot
-                    : packagesToPack;
-
-                return (
-                  <tr
-                    key={hostel.id}
-                    className={`transition-colors hover:bg-[#F5F0E7]/70 ${
-                      parentHostel ? 'bg-[#F5F0E7]/35' : ''
-                    }`}
-                  >
-                    <td className="py-3.5 pr-4">
-                      <div className={`flex items-start gap-2 ${parentHostel ? 'pl-5' : ''}`}>
-                        {parentHostel ? (
-                          <CornerDownRight className="mt-0.5 h-4 w-4 shrink-0 text-[#E66B50]" />
-                        ) : null}
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="font-display font-bold text-[#191817]">{hostel.name}</p>
-                            {row.isGroupLocation ? (
-                              <span className="rounded-full border border-[#191817]/15 bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.04em] text-[#F3B34F] uppercase">
-                                Group Stay
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="text-xs text-[#5C544D]">
-                            {parentHostel ? `Under ${parentHostel.name} • ` : ''}
-                            {hostel.landmark}
-                          </p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-semibold text-[#5C544D] tabular-nums">
-                      {approvedResidents}
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-extrabold text-[#191817] tabular-nums">
-                      {activeCount}
-                    </td>
-                    <td className="px-3 py-3.5 text-right font-semibold text-[#82786F] tabular-nums">
-                      {skippedCount}
-                    </td>
-                    <td className="px-3 py-3.5 text-right">
-                      <span className="inline-flex rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1 text-xs font-extrabold text-[#191817] tabular-nums">
-                        {lockedPackages}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3.5">
-                      <div className="space-y-0.5">
-                        <StatusBadge status={dispatch.status} />
-                        {dispatch.marked_ready_at && dispatch.status !== 'preparing' ? (
-                          <p className="text-[10px] font-medium text-[#82786F]">
-                            At {formatTimestampTime(dispatch.marked_ready_at)}
-                          </p>
-                        ) : dispatch.renewedFrom ? (
-                          <p className="text-[10px] font-semibold text-[#17593A]">
-                            Renewed {formatTime12h(settings.dispatch_reset_time || '06:00')}
-                          </p>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="py-3.5 pl-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        {dispatch.status === 'preparing' ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSetDispatchStatus(selectedDay, hostel.id, 'ready', packagesToPack)
-                            }
-                            className="fb-btn-coral min-h-[38px] px-4 py-1.5 text-xs"
-                          >
-                            <Truck className="h-3.5 w-3.5" />
-                            <span>Mark Ready for Rider</span>
-                          </button>
-                        ) : null}
-
-                        {dispatch.status === 'ready' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onSetDispatchStatus(selectedDay, hostel.id, 'completed')
-                              }
-                              className="fb-btn-charcoal min-h-[38px] px-4 py-1.5 text-xs"
-                            >
-                              <PackageCheck className="h-3.5 w-3.5 text-[#F3B34F]" />
-                              <span>Completed</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onSetDispatchStatus(selectedDay, hostel.id, 'preparing')
-                              }
-                              className="fb-btn-cream min-h-[38px] px-3 py-1.5 text-xs"
-                              title="Revert to Preparing"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>Revert</span>
-                            </button>
-                          </>
-                        ) : null}
-
-                        {dispatch.status === 'completed' ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSetDispatchStatus(selectedDay, hostel.id, 'preparing')
-                            }
-                            className="fb-btn-cream min-h-[38px] px-4 py-1.5 text-xs"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            <span>Reopen</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Mobile / Tablet Responsive Cards */}
-        <div className="space-y-3 lg:hidden">
-          {summary.rows.map((row) => {
-            const {
-              hostel,
-              parentHostel,
-              approvedResidents,
-              activeCount,
-              skippedCount,
-              packagesToPack,
-              dispatch,
-            } = row;
-            const lockedPackages =
-              dispatch.status !== 'preparing' && dispatch.meal_count_snapshot !== null
-                ? dispatch.meal_count_snapshot
-                : packagesToPack;
-
+        {/* 3-Tab Segmented Navigation */}
+        <div
+          role="tablist"
+          aria-label="Kitchen dispatch sections"
+          className="grid grid-cols-1 gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#EDE5D8]/80 p-1.5 sm:grid-cols-3"
+        >
+          {sectionTabs.map(({ id, label, count, icon: Icon, subBadge }) => {
+            const active = section === id;
             return (
-              <div
-                key={hostel.id}
-                className={`rounded-[22px] border border-[#DFD5C5] bg-[#FFFFFF] p-4 shadow-sm space-y-3 ${
-                  parentHostel ? 'ml-3 border-l-4 border-l-[#F3B34F]' : ''
+              <button
+                key={id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => setSection(id)}
+                className={`flex min-h-[48px] cursor-pointer items-center justify-between gap-2 rounded-[18px] px-4 py-2.5 text-left text-xs font-extrabold transition ${
+                  active
+                    ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_22px_-12px_rgba(25,24,23,0.6)]'
+                    : 'text-[#5C544D] hover:bg-[#FAF7F1]/80 hover:text-[#191817]'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h4 className="font-display text-sm font-extrabold text-[#191817]">
-                        {hostel.name}
-                      </h4>
-                      {row.isGroupLocation ? (
-                        <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold text-[#F3B34F] uppercase">
-                          Group Stay
-                        </span>
-                      ) : null}
-                    </div>
-                    {parentHostel ? (
-                      <p className="text-[11px] font-bold text-[#8B5A12]">
-                        Under: {parentHostel.name}
-                      </p>
-                    ) : null}
-                    <p className="text-xs text-[#5C544D]">{hostel.landmark}</p>
-                  </div>
-                  <StatusBadge status={dispatch.status} />
-                </div>
-
-                <div className="grid grid-cols-4 gap-2 rounded-[16px] border border-[#DFD5C5]/75 bg-[#F5F0E7] p-2.5 text-center">
-                  <div>
-                    <span className="block text-[10px] font-bold text-[#5C544D]">Approved</span>
-                    <span className="text-sm font-bold text-[#191817] tabular-nums">
-                      {approvedResidents}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[10px] font-bold text-[#17593A]">ON</span>
-                    <span className="text-sm font-extrabold text-[#17593A] tabular-nums">
-                      {activeCount}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[10px] font-bold text-[#82786F]">OFF</span>
-                    <span className="text-sm font-bold text-[#5C544D] tabular-nums">
-                      {skippedCount}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="block text-[10px] font-bold text-[#B64D36]">Pack</span>
-                    <span className="text-sm font-extrabold text-[#191817] tabular-nums">
-                      {lockedPackages}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {dispatch.status === 'preparing' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSetDispatchStatus(selectedDay, hostel.id, 'ready', packagesToPack)
-                      }
-                      className="fb-btn-coral flex-1 text-xs"
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active ? 'text-[#F3B34F]' : 'text-[#E66B50]'
+                    }`}
+                  />
+                  <span className="truncate">{label}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {subBadge ? (
+                    <span
+                      className={`hidden rounded-full px-2 py-0.5 text-[10px] font-bold lg:inline-flex ${
+                        active
+                          ? 'bg-[#F3B34F]/25 text-[#F3B34F]'
+                          : 'bg-[#FFF4E2] text-[#9A5810]'
+                      }`}
                     >
-                      <Truck className="h-3.5 w-3.5" />
-                      <span>Mark Ready for Rider</span>
-                    </button>
+                      {subBadge}
+                    </span>
                   ) : null}
-
-                  {dispatch.status === 'ready' ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onSetDispatchStatus(selectedDay, hostel.id, 'completed')}
-                        className="fb-btn-charcoal flex-1 text-xs"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[#F3B34F]" />
-                        <span>Mark Completed</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSetDispatchStatus(selectedDay, hostel.id, 'preparing')}
-                        className="fb-btn-cream px-4 text-xs"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>Revert</span>
-                      </button>
-                    </>
-                  ) : null}
-
-                  {dispatch.status === 'completed' ? (
-                    <button
-                      type="button"
-                      onClick={() => onSetDispatchStatus(selectedDay, hostel.id, 'preparing')}
-                      className="fb-btn-cream flex-1 text-xs"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>Revert to Preparing</span>
-                    </button>
-                  ) : null}
-                </div>
-              </div>
+                  <span
+                    className={`inline-flex h-6 min-w-[24px] items-center justify-center rounded-full px-2 text-[11px] font-extrabold tabular-nums ${
+                      active
+                        ? 'bg-[#E66B50] text-[#FAF7F1]'
+                        : 'bg-[#FAF7F1] text-[#191817]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </span>
+              </button>
             );
           })}
         </div>
-      </div>
 
-      {/* Print-Only Physical Kitchen Packing Sheet */}
-      <div className="hidden print:block space-y-4 text-black">
-        <div className="border-b-2 border-black pb-3">
-          <h1 className="text-xl font-bold">
-            Markaz Ramadan Sehri — Kitchen Packing Sheet (Day {selectedDay})
-          </h1>
-          <p className="text-xs">
-            {dateInfo.fullLabel} | Active Today: {summary.totalActiveToday} | Total Packets (+
-            {summary.bufferPercentage}% buffer): {summary.totalPackagesToCook} | Skipped:{' '}
-            {summary.totalSkippedToday}
-          </p>
-        </div>
-        <table className="w-full border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-black text-left">
-              <th className="py-2 pr-2">Done</th>
-              <th className="py-2 pr-3">Hostel / Location</th>
-              <th className="py-2 pr-3">Address &amp; Landmark</th>
-              <th className="py-2 pr-3">Pickup Numbers</th>
-              <th className="py-2 px-2 text-right">ON</th>
-              <th className="py-2 px-2 text-right">OFF</th>
-              <th className="py-2 pl-2 text-right">PACKETS</th>
-            </tr>
-          </thead>
-          <tbody>
-            {summary.rows.map((r) => {
-              const pkgs =
-                r.dispatch.status !== 'preparing' && r.dispatch.meal_count_snapshot !== null
-                  ? r.dispatch.meal_count_snapshot
-                  : r.packagesToPack;
-              return (
-                <tr key={r.hostel.id} className="border-b border-neutral-300">
-                  <td className="py-2 pr-2 font-mono">[ ]</td>
-                  <td className="py-2 pr-3 font-bold">
-                    {r.parentHostel ? `↳ ${r.hostel.name}` : r.hostel.name}
-                    {r.isGroupLocation ? ' [Group Stay]' : ''}
-                    {r.parentHostel ? ` (Beside ${r.parentHostel.name})` : ''}
-                  </td>
-                  <td className="py-2 pr-3">
-                    {r.hostel.address} — {r.hostel.landmark}
-                  </td>
-                  <td className="py-2 pr-3 font-mono">
-                    {[r.hostel.pickup_phone, r.hostel.pickup_phone_2].filter(Boolean).join(' / ') ||
-                      '—'}
-                  </td>
-                  <td className="py-2 px-2 text-right">{r.activeCount}</td>
-                  <td className="py-2 px-2 text-right">{r.skippedCount}</td>
-                  <td className="py-2 pl-2 text-right font-bold">{pkgs}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+        {/* SECTION 1: PREPARING */}
+        {section === 'preparing' ? (
+          preparingRows.length === 0 ? (
+            <div className="rounded-[24px] border border-[#DFD5C5] bg-[#F5F0E7] p-8 text-center space-y-2">
+              <CheckCircle2 className="mx-auto h-8 w-8 text-[#17593A]" />
+              <p className="font-display text-sm font-extrabold text-[#191817]">
+                No hostels remaining in Preparing
+              </p>
+              <p className="text-xs text-[#5C544D]">
+                Every eligible hostel for this cycle has been sent to Ready to Dispatch or
+                Delivered.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+              {preparingRows.map((row) => (
+                <PreparingHostelCard
+                  key={row.hostel.id}
+                  row={row}
+                  isInteractive={isToday}
+                  busy={busyHostelId === row.hostel.id}
+                  onSendReady={handleSendReady}
+                />
+              ))}
+            </div>
+          )
+        ) : null}
+
+        {/* SECTION 2: READY TO DISPATCH (Available for Pickup + Picked Up / On the Way) */}
+        {section === 'ready' ? (
+          readySectionTotal === 0 ? (
+            <div className="rounded-[24px] border border-[#DFD5C5] bg-[#F5F0E7] p-8 text-center space-y-2">
+              <Truck className="mx-auto h-8 w-8 text-[#82786F]" />
+              <p className="font-display text-sm font-extrabold text-[#191817]">
+                No dispatches currently Ready or On the Way
+              </p>
+              <p className="text-xs text-[#5C544D]">
+                Send packed hostels from the Preparing section to make them available to approved
+                riders.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Sub-group A: Picked Up / On the Way */}
+              {onTheWayRows.length > 0 ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="flex items-center gap-2 font-display text-xs font-extrabold tracking-[0.08em] text-[#9A5810] uppercase">
+                      <span className="fb-pulse-dot h-2 w-2 rounded-full bg-[#D9822B]" />
+                      <span>Picked Up / On the Way ({onTheWayRows.length})</span>
+                    </h4>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+                    {onTheWayRows.map((row) => {
+                      const { hostel, parentHostel, dispatch } = row;
+                      const rider = dispatch.assigned_rider;
+                      const lockedPkgs = dispatch.meal_count_snapshot ?? row.packagesToPack;
+                      return (
+                        <article
+                          key={dispatch.id || hostel.id}
+                          className="rounded-[24px] border border-[#D9822B]/45 border-l-4 border-l-[#D9822B] bg-[#FFFBF2] p-4 sm:p-5 space-y-3.5 shadow-xs"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <StatusBadge status="taken" label="On the Way" />
+                                {row.isGroupLocation ? (
+                                  <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold text-[#F3B34F] uppercase">
+                                    Group Stay
+                                  </span>
+                                ) : null}
+                              </div>
+                              <h5 className="mt-1.5 font-display text-base font-extrabold text-[#191817]">
+                                {hostel.name}
+                              </h5>
+                              {parentHostel ? (
+                                <p className="text-[11px] font-bold text-[#8B5A12]">
+                                  Under {parentHostel.name}
+                                </p>
+                              ) : null}
+                            </div>
+
+                            <div className="shrink-0 rounded-[18px] bg-[#191817] px-4 py-2 text-center text-[#FAF7F1]">
+                              <span className="block text-[9.5px] font-bold tracking-[0.1em] text-[#F3B34F] uppercase">
+                                Locked
+                              </span>
+                              <span className="block font-display text-xl font-extrabold tabular-nums">
+                                {lockedPkgs}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Assigned Rider Details */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-[#DFD5C5] bg-[#FFFFFF] p-3">
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <RiderChipAvatar rider={rider} />
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-extrabold text-[#191817]">
+                                  {rider?.full_name || 'Assigned Rider'}
+                                </p>
+                                {rider?.mobile_number ? (
+                                  <a
+                                    href={`tel:${String(rider.mobile_number).replace(/[^+\d]/g, '')}`}
+                                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B64D36] hover:underline tabular-nums"
+                                  >
+                                    <Phone className="h-3 w-3" />
+                                    <span>{rider.mobile_number}</span>
+                                  </a>
+                                ) : null}
+                              </div>
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#5C544D]">
+                              <Clock className="h-3 w-3 text-[#D9822B]" />
+                              <span>Picked up {formatTimestampTime(dispatch.claimed_at)}</span>
+                            </span>
+                          </div>
+
+                          {isToday ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReleaseReason('');
+                                setReleaseModal(row);
+                              }}
+                              className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-[#DC2626]/35 bg-[#FEF2F2] px-4 py-2 text-xs font-bold text-[#991B1B] transition hover:bg-[#DC2626] hover:text-white"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                              <span>Release Dispatch Back to Available</span>
+                            </button>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Sub-group B: Available for Pickup */}
+              {availableReadyRows.length > 0 ? (
+                <div className="space-y-3">
+                  <h4 className="flex items-center gap-2 font-display text-xs font-extrabold tracking-[0.08em] text-[#B64D36] uppercase">
+                    <span className="fb-pulse-dot h-2 w-2 rounded-full bg-[#E66B50]" />
+                    <span>Available for Pickup ({availableReadyRows.length})</span>
+                  </h4>
+
+                  <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+                    {availableReadyRows.map((row) => {
+                      const { hostel, parentHostel, dispatch } = row;
+                      const lockedPkgs = dispatch.meal_count_snapshot ?? row.packagesToPack;
+                      return (
+                        <article
+                          key={dispatch.id || hostel.id}
+                          className="rounded-[24px] border border-[#E66B50]/35 border-l-4 border-l-[#E66B50] bg-[#FFFFFF] p-4 sm:p-5 space-y-3 shadow-xs"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <StatusBadge status="ready" label="Available for Pickup" />
+                                {row.isGroupLocation ? (
+                                  <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold text-[#F3B34F] uppercase">
+                                    Group Stay
+                                  </span>
+                                ) : null}
+                              </div>
+                              <h5 className="mt-1.5 font-display text-base font-extrabold text-[#191817]">
+                                {hostel.name}
+                              </h5>
+                              <p className="text-xs text-[#5C544D]">
+                                {parentHostel ? (
+                                  <span className="font-bold text-[#8B5A12]">
+                                    Under {parentHostel.name} •{' '}
+                                  </span>
+                                ) : null}
+                                {hostel.landmark || hostel.address}
+                              </p>
+                            </div>
+
+                            <div className="shrink-0 rounded-[18px] bg-[#191817] px-4 py-2 text-center text-[#FAF7F1]">
+                              <span className="block text-[9.5px] font-bold tracking-[0.1em] text-[#F3B34F] uppercase">
+                                Locked
+                              </span>
+                              <span className="block font-display text-xl font-extrabold tabular-nums">
+                                {lockedPkgs}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-2 text-[11px] font-semibold text-[#5C544D]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Package className="h-3.5 w-3.5 text-[#E66B50]" />
+                              <span>Ready at {formatTimestampTime(dispatch.marked_ready_at)}</span>
+                            </span>
+                            <span className="text-[#82786F]">Waiting for approved rider</span>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )
+        ) : null}
+
+        {/* SECTION 3: DELIVERED */}
+        {section === 'delivered' ? (
+          deliveredRows.length === 0 ? (
+            <div className="rounded-[24px] border border-[#DFD5C5] bg-[#F5F0E7] p-8 text-center space-y-2">
+              <PackageCheck className="mx-auto h-8 w-8 text-[#82786F]" />
+              <p className="font-display text-sm font-extrabold text-[#191817]">
+                No deliveries completed yet in this cycle
+              </p>
+              <p className="text-xs text-[#5C544D]">
+                Dispatches move here once the assigned rider confirms delivery.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+              {deliveredRows.map((row) => {
+                const { hostel, parentHostel, dispatch } = row;
+                const rider = dispatch.assigned_rider;
+                const lockedPkgs = dispatch.meal_count_snapshot ?? row.packagesToPack;
+                return (
+                  <article
+                    key={dispatch.id || hostel.id}
+                    className="rounded-[24px] border border-[#DFD5C5] border-l-4 border-l-[#17593A] bg-[#FFFFFF] p-4 sm:p-5 space-y-3 shadow-xs"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge status="delivered" label="Delivered" />
+                          {row.isGroupLocation ? (
+                            <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold text-[#F3B34F] uppercase">
+                              Group Stay
+                            </span>
+                          ) : null}
+                        </div>
+                        <h5 className="mt-1.5 font-display text-base font-extrabold text-[#191817]">
+                          {hostel.name}
+                        </h5>
+                        {parentHostel ? (
+                          <p className="text-[11px] font-bold text-[#8B5A12]">
+                            Under {parentHostel.name}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="shrink-0 rounded-[18px] bg-[#EAF6EF] px-4 py-2 text-center text-[#17593A] border border-[#B9DBC9]">
+                        <span className="block text-[9.5px] font-bold tracking-[0.1em] uppercase">
+                          Delivered
+                        </span>
+                        <span className="block font-display text-xl font-extrabold tabular-nums">
+                          {lockedPkgs}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 rounded-[16px] border border-[#DFD5C5] bg-[#F5F0E7] p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#5C544D]">Assigned Rider</span>
+                        <span className="font-extrabold text-[#191817]">
+                          {rider?.full_name || 'Historical / Unrecorded'}
+                        </span>
+                      </div>
+                      {rider?.mobile_number ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[#5C544D]">Mobile</span>
+                          <a
+                            href={`tel:${String(rider.mobile_number).replace(/[^+\d]/g, '')}`}
+                            className="font-bold text-[#B64D36] hover:underline tabular-nums"
+                          >
+                            {rider.mobile_number}
+                          </a>
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#5C544D]">Claimed</span>
+                        <span className="font-semibold text-[#191817]">
+                          {formatFullTimestamp(dispatch.claimed_at)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#5C544D]">Delivered</span>
+                        <span className="font-extrabold text-[#17593A]">
+                          {formatFullTimestamp(dispatch.delivered_at || dispatch.completed_at)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isToday ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReopenReason('');
+                          setReopenModal(row);
+                        }}
+                        className="fb-btn-cream min-h-[38px] px-3.5 py-1.5 text-[11px]"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 text-[#D9822B]" />
+                        <span>Exceptional Reopen (Audited)</span>
+                      </button>
+                    ) : null}
+                  </article>
+                );
+              })}
+            </div>
+          )
+        ) : null}
+      </section>
+
+      {/* Release Dispatch Back to Available Modal */}
+      <GlassModal
+        open={Boolean(releaseModal)}
+        onClose={() => {
+          if (!modalBusy) setReleaseModal(null);
+        }}
+        eyebrow="ADMIN DISPATCH RECOVERY"
+        title="Release Dispatch Back to Available"
+        subtitle="This will invalidate the current rider assignment and return the hostel dispatch to the available queue."
+        maxWidth="max-w-md"
+      >
+        {releaseModal ? (
+          <div className="space-y-4">
+            <div className="rounded-[18px] border border-[#F3B34F]/60 bg-[#FFF7E6] p-3.5 text-xs space-y-1 text-[#8B5A12]">
+              <p>
+                <strong>Hostel:</strong> {releaseModal.hostel.name}
+              </p>
+              <p>
+                <strong>Current Rider:</strong>{' '}
+                {releaseModal.dispatch.assigned_rider?.full_name || 'Assigned Rider'}{' '}
+                {releaseModal.dispatch.assigned_rider?.mobile_number
+                  ? `(${releaseModal.dispatch.assigned_rider.mobile_number})`
+                  : ''}
+              </p>
+              <p>
+                <strong>Locked Packages:</strong>{' '}
+                {releaseModal.dispatch.meal_count_snapshot ?? releaseModal.packagesToPack}
+              </p>
+              <p className="pt-1 text-[11px]">
+                The previous assignment is preserved in the audit trail. That rider will immediately
+                lose permission to mark this dispatch Delivered.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="release-dispatch-reason"
+                className="mb-1.5 block text-xs font-bold text-[#24211E]"
+              >
+                Recovery Reason (optional, saved to audit log)
+              </label>
+              <textarea
+                id="release-dispatch-reason"
+                rows={2}
+                maxLength={500}
+                value={releaseReason}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                placeholder="e.g. Rider claimed wrong hostel by mistake"
+                className="fb-input resize-none text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setReleaseModal(null)}
+                className="fb-btn-cream text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={handleConfirmRelease}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#DC2626] px-5 py-2.5 text-xs font-bold text-white transition hover:bg-[#B91C1C] disabled:opacity-50"
+              >
+                {modalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5" />}
+                <span>Confirm Release</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </GlassModal>
+
+      {/* Exceptional Reopen Delivered Dispatch Modal */}
+      <GlassModal
+        open={Boolean(reopenModal)}
+        onClose={() => {
+          if (!modalBusy) setReopenModal(null);
+        }}
+        eyebrow="EXCEPTIONAL ADMIN CORRECTION"
+        title="Reopen Delivered Dispatch"
+        subtitle="Delivered dispatches must only be reopened to correct a verified operational error. A reason is mandatory."
+        maxWidth="max-w-md"
+      >
+        {reopenModal ? (
+          <div className="space-y-4">
+            <div className="rounded-[18px] border border-[#E66B50]/45 bg-[#FCEAE6] p-3.5 text-xs text-[#9E3520]">
+              <p>
+                <strong>Hostel:</strong> {reopenModal.hostel.name}
+              </p>
+              <p>
+                <strong>Previous Rider:</strong>{' '}
+                {reopenModal.dispatch.assigned_rider?.full_name || 'Rider'}
+              </p>
+              <p className="mt-1 text-[11px]">
+                Reopening clears the delivery timestamp and returns this dispatch to Available for
+                Pickup while preserving the full audit history.
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="reopen-dispatch-reason"
+                className="mb-1.5 block text-xs font-bold text-[#24211E]"
+              >
+                Mandatory Administrative Reason (min 5 characters)
+              </label>
+              <textarea
+                id="reopen-dispatch-reason"
+                rows={3}
+                maxLength={500}
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                placeholder="Explain why this delivered dispatch is being reopened..."
+                className="fb-input resize-none text-xs"
+                required
+              />
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={() => setReopenModal(null)}
+                className="fb-btn-cream text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={modalBusy || reopenReason.trim().length < 5}
+                onClick={handleConfirmReopen}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#DC2626] px-5 py-2.5 text-xs font-bold text-white transition hover:bg-[#B91C1C] disabled:opacity-50"
+              >
+                {modalBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                <span>Confirm Reopen</span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </GlassModal>
     </div>
   );
 }

@@ -31,6 +31,7 @@ import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import {
   createGroupRequest,
+  fetchMyHostelDispatchStatus,
   getDispatchForHostelDay,
   getHostelById,
   getHostels,
@@ -38,6 +39,7 @@ import {
   getUserByEmail,
   getUserCalendarAvailability,
   getUserCalendarDetails,
+  isUsingLiveSupabase,
   lookupApprovedGroup,
   manualRefreshData,
   registerRecipient,
@@ -170,6 +172,21 @@ export function RecipientPortal() {
     settings.dispatch_reset_time || '06:00',
     nowDate
   );
+  const rawDispatchStatus = String(todayDispatch?.status || 'preparing').toLowerCase();
+  const normalizedDispatchStatus =
+    rawDispatchStatus === 'completed' ? 'delivered' : rawDispatchStatus;
+
+  // Fallback visibility-aware poll so students always receive dispatch updates without manual refresh
+  useEffect(() => {
+    if (!userRecord || userRecord.status !== 'approved' || !assignedHostel) return undefined;
+    if (!isUsingLiveSupabase()) return undefined;
+    if (normalizedDispatchStatus === 'delivered') return undefined;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void fetchMyHostelDispatchStatus();
+    }, 25_000);
+    return () => clearInterval(timer);
+  }, [userRecord?.id, userRecord?.status, assignedHostel?.id, normalizedDispatchStatus]);
 
   const handlePrimaryGoogleClick = async () => {
     // If live Supabase schema AND Google provider are both ready, redirect directly to Google OAuth!
@@ -1004,7 +1021,11 @@ export function RecipientPortal() {
     todayDetail.requestedCount !== undefined
       ? todayDetail.requestedCount
       : userRecord.people_count;
-  const dispatchStatus = todayDispatch?.status || 'preparing';
+  const dispatchStatus = normalizedDispatchStatus;
+  const assignedRider =
+    (dispatchStatus === 'taken' || dispatchStatus === 'delivered') && todayDispatch?.assigned_rider
+      ? todayDispatch.assigned_rider
+      : null;
 
   const navItems = [
     { id: 'calendar', label: 'Calendar', icon: CalendarDays },
@@ -1169,56 +1190,123 @@ export function RecipientPortal() {
           </div>
 
           <div
-            className={`flex items-center justify-between gap-3 rounded-[22px] p-4 text-[#FAF7F1] ${
+            className={`rounded-[22px] p-4 text-[#FAF7F1] space-y-3 ${
               dispatchStatus === 'ready'
                 ? 'fb-dark-coral-gradient shadow-[0_16px_32px_-16px_rgba(230,107,80,0.6)]'
-                : 'bg-[#191817]'
+                : dispatchStatus === 'taken'
+                  ? 'bg-gradient-to-br from-[#191817] via-[#2B2014] to-[#7A4A10] shadow-[0_16px_32px_-16px_rgba(217,130,43,0.45)]'
+                  : dispatchStatus === 'delivered'
+                    ? 'bg-gradient-to-br from-[#191817] to-[#17593A]'
+                    : 'bg-[#191817]'
             }`}
           >
-            <div>
-              <p className="text-[10.5px] font-bold tracking-[0.12em] text-[#F3B34F] uppercase">
-                Hostel Kitchen &amp; Rider Status
-              </p>
-              <p className="mt-1 font-display text-base font-extrabold text-[#FAF7F1]">
-                {dispatchStatus === 'ready'
-                  ? 'Ready & Out for Delivery'
-                  : dispatchStatus === 'completed'
-                    ? 'Delivered / Completed'
-                    : 'Kitchen Preparing'}
-              </p>
-              {todayDispatch?.marked_ready_at && dispatchStatus !== 'preparing' ? (
-                <p className="text-[11px] font-medium text-[#FAF7F1]/80">
-                  {dispatchStatus === 'completed'
-                    ? `Dispatched ${formatTimestampTime(todayDispatch.marked_ready_at)} • Renews ${deliveryWindow.resetLabel} IST`
-                    : `Dispatched at ${formatTimestampTime(todayDispatch.marked_ready_at)} • Renews ${deliveryWindow.resetLabel} IST`}
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-[10.5px] font-bold tracking-[0.12em] text-[#F3B34F] uppercase">
+                    Hostel Delivery Status
+                  </p>
+                  {dispatchStatus === 'taken' ? (
+                    <span className="rounded-full bg-[#F3B34F] px-2 py-0.5 text-[9.5px] font-extrabold text-[#191817] uppercase">
+                      On the Way
+                    </span>
+                  ) : dispatchStatus === 'delivered' ? (
+                    <span className="rounded-full bg-[#B9DBC9] px-2 py-0.5 text-[9.5px] font-extrabold text-[#17593A] uppercase">
+                      Delivered
+                    </span>
+                  ) : null}
+                </div>
+                <p className="font-display text-base font-extrabold leading-snug text-[#FAF7F1]">
+                  {dispatchStatus === 'delivered'
+                    ? 'Your Sehri packages have been delivered.'
+                    : dispatchStatus === 'taken'
+                      ? 'Your packages have been picked up by your assigned rider. The rider is on the way.'
+                      : dispatchStatus === 'ready'
+                        ? 'Your Sehri packages are ready for rider pickup.'
+                        : 'Your Sehri packages are being prepared.'}
                 </p>
-              ) : (
-                <p className="text-[11px] font-medium text-[#FAF7F1]/75">
-                  {todayDispatch?.renewedFrom
-                    ? `Status renewed at ${deliveryWindow.resetLabel} IST • Next delivery ${deliveryWindow.startLabel}`
-                    : deliveryWindow.active
-                      ? `Delivery window active (started ${deliveryWindow.startLabel}) • Renews ${deliveryWindow.resetLabel} IST`
-                      : `Delivery starts ${deliveryWindow.startLabel} • Renews ${deliveryWindow.resetLabel} IST`}
-                </p>
-              )}
+                {dispatchStatus === 'delivered' && (todayDispatch?.delivered_at || todayDispatch?.completed_at) ? (
+                  <p className="text-[11px] font-medium text-[#FAF7F1]/85">
+                    Delivered at {formatTimestampTime(todayDispatch.delivered_at || todayDispatch.completed_at)}
+                    {assignedRider?.full_name ? ` by ${assignedRider.full_name}` : ''}
+                    {` • Resets ${deliveryWindow.resetLabel} IST`}
+                  </p>
+                ) : dispatchStatus === 'taken' && todayDispatch?.claimed_at ? (
+                  <p className="text-[11px] font-medium text-[#FAF7F1]/85">
+                    Picked up at {formatTimestampTime(todayDispatch.claimed_at)}
+                  </p>
+                ) : dispatchStatus === 'ready' && todayDispatch?.marked_ready_at ? (
+                  <p className="text-[11px] font-medium text-[#FAF7F1]/85">
+                    Ready since {formatTimestampTime(todayDispatch.marked_ready_at)} • Waiting for rider pickup
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-medium text-[#FAF7F1]/75">
+                    {deliveryWindow.active
+                      ? `Delivery window active (started ${deliveryWindow.startLabel}) • Resets ${deliveryWindow.resetLabel} IST`
+                      : `Delivery starts ${deliveryWindow.startLabel} • Resets ${deliveryWindow.resetLabel} IST`}
+                  </p>
+                )}
+              </div>
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
+                  dispatchStatus === 'ready'
+                    ? 'bg-[#FAF7F1] text-[#E66B50]'
+                    : dispatchStatus === 'taken'
+                      ? 'bg-[#F3B34F] text-[#191817]'
+                      : dispatchStatus === 'delivered'
+                        ? 'bg-[#B9DBC9] text-[#17593A]'
+                        : 'border border-white/15 bg-white/10 text-[#F3B34F]'
+                }`}
+              >
+                {dispatchStatus === 'ready' || dispatchStatus === 'taken' ? (
+                  <Truck className="h-5 w-5" />
+                ) : dispatchStatus === 'delivered' ? (
+                  <CheckCircle2 className="h-5 w-5" />
+                ) : (
+                  <ChefHat className="h-5 w-5" />
+                )}
+              </span>
             </div>
-            <span
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${
-                dispatchStatus === 'ready'
-                  ? 'bg-[#FAF7F1] text-[#E66B50]'
-                  : dispatchStatus === 'completed'
-                    ? 'bg-[#E66B50] text-[#FAF7F1]'
-                    : 'border border-white/15 bg-white/10 text-[#F3B34F]'
-              }`}
-            >
-              {dispatchStatus === 'ready' ? (
-                <Truck className="h-5 w-5" />
-              ) : dispatchStatus === 'completed' ? (
-                <CheckCircle2 className="h-5 w-5" />
-              ) : (
-                <ChefHat className="h-5 w-5" />
-              )}
-            </span>
+
+            {assignedRider ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[16px] border border-white/15 bg-white/10 p-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {assignedRider.profile_photo_url ? (
+                    <img
+                      src={assignedRider.profile_photo_url}
+                      alt={assignedRider.full_name}
+                      referrerPolicy="no-referrer"
+                      className="h-9 w-9 shrink-0 rounded-full border border-white/25 object-cover"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E66B50] font-display text-xs font-extrabold text-[#FAF7F1]"
+                    >
+                      {String(assignedRider.full_name || 'R').trim().charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-extrabold text-[#FAF7F1]">
+                      {assignedRider.full_name}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#FAF7F1]/80 tabular-nums">
+                      {assignedRider.mobile_number}
+                    </p>
+                  </div>
+                </div>
+
+                {dispatchStatus === 'taken' && assignedRider.mobile_number ? (
+                  <a
+                    href={`tel:${String(assignedRider.mobile_number).replace(/[^+\d]/g, '')}`}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#FAF7F1] px-3.5 py-1.5 text-xs font-extrabold text-[#191817] transition hover:bg-[#F3B34F]"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-[#E66B50]" />
+                    <span>Call Rider</span>
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </div>
       </section>
@@ -1282,11 +1370,13 @@ export function RecipientPortal() {
             <StatusBadge
               status={dispatchStatus}
               label={
-                dispatchStatus === 'ready'
-                  ? 'Ready & Out for Delivery'
-                  : dispatchStatus === 'completed'
-                    ? 'Completed'
-                    : 'Kitchen Preparing'
+                dispatchStatus === 'taken'
+                  ? 'On the Way'
+                  : dispatchStatus === 'delivered'
+                    ? 'Delivered'
+                    : dispatchStatus === 'ready'
+                      ? 'Ready for Pickup'
+                      : 'Preparing'
               }
             />
           </div>

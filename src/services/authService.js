@@ -3,16 +3,13 @@ import {
   clearDataServiceCaches,
   clearGoogleOAuthCache,
   deleteUserAndData,
-  fetchRiderReadyDispatchesRemote,
   getBackendStatus,
   getSettings,
-  getStoredRiderSessionPin,
   getUserByEmail,
   isAdminVerifiedInSupabase,
   isUsingLiveSupabase,
   markAuthBootstrapActive,
   refreshSupabaseData,
-  setStoredRiderSessionPin,
 } from './dataService.js';
 
 const AUTH_STORAGE_KEY = 'markaz_sehri_auth_v1';
@@ -64,7 +61,7 @@ function peekOAuthTargetPortal() {
   if (typeof window === 'undefined') return '';
   try {
     const s = window.sessionStorage.getItem(OAUTH_TARGET_KEY);
-    if (s === 'admin' || s === 'recipient') return s;
+    if (s === 'admin' || s === 'recipient' || s === 'rider') return s;
   } catch {
     // ignore
   }
@@ -73,7 +70,7 @@ function peekOAuthTargetPortal() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (
-        (parsed?.target === 'admin' || parsed?.target === 'recipient') &&
+        (parsed?.target === 'admin' || parsed?.target === 'recipient' || parsed?.target === 'rider') &&
         Date.now() - Number(parsed.ts || 0) < OAUTH_TARGET_TTL_MS
       ) {
         return parsed.target;
@@ -83,16 +80,6 @@ function peekOAuthTargetPortal() {
     // ignore
   }
   return '';
-}
-
-function simplePinFingerprint(pin) {
-  const s = String(pin || '');
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i += 1) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
 }
 
 function sanitizeOAuthErrorMessage(rawError) {
@@ -236,7 +223,6 @@ function defaultAuthState() {
   return {
     recipientSession: null,
     adminSession: null,
-    riderSession: null,
     oauthError: null,
   };
 }
@@ -250,7 +236,6 @@ function readLocalAuth() {
     return {
       recipientSession: parsed.recipientSession || null,
       adminSession: parsed.adminSession || null,
-      riderSession: parsed.riderSession || null,
       oauthError: parsed.oauthError || null,
     };
   } catch {
@@ -376,6 +361,17 @@ async function handleSupabaseSessionUpdate(event, session) {
             'Unauthorized Admin Email. Access is restricted to registered Markaz coordinators.',
         });
       }
+      return;
+    }
+
+    if (targetPortal === 'rider') {
+      const latestAuth = readLocalAuth();
+      oauthCallbackPending = false;
+      initialAuthResolved = true;
+      writeLocalAuth({
+        ...latestAuth,
+        oauthError: null,
+      });
       return;
     }
 
@@ -546,7 +542,9 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
   // Preserve the Android TWA launch marker across Google's external OAuth round-trip.
   // Without this, the callback returns to "/" or "/admin" without ?app=android;
   // PlatformGate can then mistake the authenticated TWA session for a normal Android browser.
-  const redirectTo = buildPortalRedirectUrl(targetPortal === 'admin' ? '/admin' : '/');
+  const redirectTo = buildPortalRedirectUrl(
+    targetPortal === 'admin' ? '/admin' : targetPortal === 'rider' ? '/rider' : '/'
+  );
 
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
@@ -671,7 +669,6 @@ export async function deleteMyAccount(userId) {
   }
 
   clearDataServiceCaches({ includePublic: false });
-  setStoredRiderSessionPin('');
   if (typeof window !== 'undefined') {
     try {
       window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
@@ -686,7 +683,6 @@ export async function deleteMyAccount(userId) {
     ...latestAuth,
     recipientSession: null,
     adminSession: null,
-    riderSession: null,
     oauthError: null,
   });
 
@@ -818,68 +814,41 @@ export async function signOutAdmin() {
 }
 
 // ============================================================================
-// PORTAL 3: RIDER PIN AUTH (POSTGRES RPC + LOCAL FALLBACK)
+// PORTAL 3: RIDER GOOGLE AUTH (SUPABASE AUTH SESSION + DB APPROVAL STATUS)
 // ============================================================================
 
-export async function verifyRiderPin(pin) {
-  const entered = String(pin || '').trim();
-  if (!entered || !/^[0-9]{4,10}$/.test(entered)) {
-    return { ok: false, error: 'Please enter a valid 4 to 10 digit Rider PIN.' };
-  }
-
-  if (isUsingLiveSupabase()) {
-    const res = await fetchRiderReadyDispatchesRemote(entered);
-    if (!res.ok) {
-      return { ok: false, error: res.error };
-    }
-    setStoredRiderSessionPin(entered);
-    const auth = readLocalAuth();
-    const riderSession = {
-      unlockedAt: new Date().toISOString(),
-      viaSupabase: true,
-    };
-    writeLocalAuth({ ...auth, riderSession });
-    return { ok: true, session: riderSession };
-  }
-
-  const expected = String(getSettings().rider_pin || '').trim();
-  if (entered !== expected) {
-    return {
-      ok: false,
-      error: 'Incorrect Rider PIN. Contact the Markaz Coordinator if the PIN changed.',
-    };
-  }
-
-  const auth = readLocalAuth();
-  const riderSession = {
-    unlockedAt: new Date().toISOString(),
-    pinFingerprint: simplePinFingerprint(expected),
+export function getActiveRiderAuthUser() {
+  if (!isUsingLiveSupabase() || !liveSupabaseUser) return null;
+  const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
+  const fullName =
+    liveSupabaseUser.user_metadata?.full_name ||
+    liveSupabaseUser.user_metadata?.name ||
+    email.split('@')[0] ||
+    '';
+  return {
+    authUserId: liveSupabaseUser.id,
+    email,
+    name: fullName,
+    avatarUrl:
+      liveSupabaseUser.user_metadata?.avatar_url ||
+      liveSupabaseUser.user_metadata?.picture ||
+      '',
   };
-
-  writeLocalAuth({
-    ...auth,
-    riderSession,
-  });
-
-  return { ok: true, session: riderSession };
 }
 
-export function isRiderUnlocked() {
-  if (isUsingLiveSupabase()) {
-    const pin = getStoredRiderSessionPin();
-    return /^[0-9]{4,10}$/.test(pin);
+export async function signOutRider() {
+  clearDataServiceCaches();
+  if (supabase && liveSupabaseUser) {
+    lastHandledAuthUid = null;
+    liveSupabaseUser = null;
+    await supabase.auth.signOut();
+    await refreshSupabaseData({ authSession: null });
   }
-  const { riderSession } = readLocalAuth();
-  if (!riderSession?.unlockedAt) return false;
-  const expected = String(getSettings().rider_pin || '').trim();
-  return riderSession.pinFingerprint === simplePinFingerprint(expected);
-}
-
-export function lockRider() {
-  setStoredRiderSessionPin('');
   const auth = readLocalAuth();
   writeLocalAuth({
     ...auth,
-    riderSession: null,
+    recipientSession:
+      auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
+    adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
   });
 }

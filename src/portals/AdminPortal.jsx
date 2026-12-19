@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bike,
   Building2,
   ClipboardCheck,
   Home,
@@ -33,29 +34,35 @@ import {
   deleteUser,
   dismissDeletionRequest,
   ensureAdminDayLoaded,
+  fetchAdminDispatchBoard,
   getDeletionRequests,
+  getDispatchCycleInfo,
   getGroupJoinRequests,
   getGroupMemberships,
   getHostels,
   getInventoryCategories,
   getInventoryItems,
   getKitchenSummaryForDay,
+  getRiderAuditLogs,
+  getRiderProfiles,
   getStayGroups,
   getUsers,
   isInventorySchemaReady,
   isUsingLiveSupabase,
   manualRefreshData,
-  markAllHostelsReady,
   markLocationReviewed,
   reinstateGroup,
   rejectGroupJoinRequest,
   rejectGroupRequest,
   rejectHostel,
   rejectUser,
+  releaseDispatchToAvailable,
   removeGroupMember,
+  reopenDeliveredDispatch,
   resetDemoData,
-  setHostelDispatchStatus,
+  sendHostelToReady,
   setInventoryItemStock,
+  setRiderApprovalStatus,
   setUserDayAvailability,
   suspendGroup,
   transferGroupLeadership,
@@ -79,6 +86,7 @@ import { AdminHostelsTab } from './admin/AdminHostelsTab';
 import { AdminGroupsTab } from './admin/AdminGroupsTab';
 import { AdminApprovalsTab } from './admin/AdminApprovalsTab';
 import { AdminPeopleTab } from './admin/AdminPeopleTab';
+import { AdminRidersTab } from './admin/AdminRidersTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminSettingsTab } from './admin/AdminSettingsTab';
 import { AdminEmailsManager } from './admin/AdminEmailsManager';
@@ -91,6 +99,7 @@ export function AdminPortal() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [approvalsSubTab, setApprovalsSubTab] = useState(null);
   const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
+  const [selectedCycleDate, setSelectedCycleDate] = useState(null);
   const [adminsModalOpen, setAdminsModalOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [clockTick, setClockTick] = useState(() => Date.now());
@@ -110,13 +119,17 @@ export function AdminPortal() {
 
   useEffect(() => {
     setSelectedDay(Number(settings.current_ramadan_day) || 14);
+    setSelectedCycleDate(null);
   }, [settings.current_ramadan_day]);
 
   useEffect(() => {
     if (adminSession && isUsingLiveSupabase()) {
       void ensureAdminDayLoaded(selectedDay);
+      if (selectedCycleDate) {
+        void fetchAdminDispatchBoard(selectedDay, selectedCycleDate);
+      }
     }
-  }, [adminSession?.email, selectedDay]);
+  }, [adminSession?.email, selectedDay, selectedCycleDate]);
 
   useEffect(() => {
     if (auth.oauthError) {
@@ -198,7 +211,10 @@ export function AdminPortal() {
     );
   }
 
-  const summary = getKitchenSummaryForDay(selectedDay, new Date(clockTick));
+  const summary = getKitchenSummaryForDay(selectedDay, new Date(clockTick), selectedCycleDate);
+  const cycleInfo = getDispatchCycleInfo();
+  const riderProfiles = getRiderProfiles();
+  const riderAuditLogs = getRiderAuditLogs();
   const hostelByIdMap = new Map(db.hostels.map((h) => [h.id, h]));
   // Deduplicate: Pending Users only lists users in already-approved directory hostels
   const pendingUsers = getUsers({ status: 'pending' }).filter((u) => {
@@ -227,6 +243,12 @@ export function AdminPortal() {
       icon: ClipboardCheck,
       badge: summary.totalPendingApprovals,
     },
+    {
+      id: 'riders',
+      label: 'Riders',
+      icon: Bike,
+      badge: summary.pendingRidersCount,
+    },
     { id: 'people', label: 'People', icon: Users },
     { id: 'inventory', label: 'Inventory', icon: Package },
     { id: 'settings', label: 'Settings', icon: Settings },
@@ -243,34 +265,65 @@ export function AdminPortal() {
     }
   };
 
-  const handleSetDispatchStatus = async (day, hostelId, status) => {
+  const handleSendHostelToReady = async (hostelId) => {
     try {
-      const disp = await setHostelDispatchStatus(day, hostelId, status);
+      const disp = await sendHostelToReady(hostelId);
       const hostelName = db.hostels.find((h) => h.id === hostelId)?.name || 'Hostel';
-      if (status === 'ready') {
-        showToast(
-          `${hostelName} marked READY (${disp.meal_count_snapshot} packages) — visible in Rider Portal!`,
-          { type: 'success', title: 'Dispatched to Riders' }
-        );
-      } else if (status === 'completed') {
-        showToast(`${hostelName} marked Completed`, { type: 'success' });
-      } else {
-        showToast(`${hostelName} reverted to Preparing`, { type: 'amber' });
-      }
+      showToast(
+        `${hostelName} sent to Ready to Dispatch (${disp.meal_count_snapshot} packages locked).`,
+        { type: 'success', title: 'Ready to Dispatch' }
+      );
+      return disp;
     } catch (err) {
-      showToast(err?.message || 'Failed to update dispatch status.', { type: 'error' });
+      showToast(err?.message || 'Failed to send hostel to Ready to Dispatch.', { type: 'error' });
+      return false;
     }
   };
 
-  const handleMarkAllReady = async (day) => {
+  const handleReleaseDispatch = async (dispatchId, reason) => {
     try {
-      const count = await markAllHostelsReady(day);
-      showToast(`Marked ${count} hostel(s) READY for Rider pickup!`, {
-        type: 'success',
-        title: 'All Hostels Dispatched',
+      await releaseDispatchToAvailable(dispatchId, reason);
+      showToast('Dispatch released back to Available for Pickup.', {
+        type: 'amber',
+        title: 'Assignment Released',
       });
+      return true;
     } catch (err) {
-      showToast(err?.message || 'Failed to mark hostels ready.', { type: 'error' });
+      showToast(err?.message || 'Failed to release dispatch.', { type: 'error' });
+      return false;
+    }
+  };
+
+  const handleReopenDeliveredDispatch = async (dispatchId, reason) => {
+    try {
+      await reopenDeliveredDispatch(dispatchId, reason);
+      showToast('Delivered dispatch reopened and logged in audit trail.', {
+        type: 'amber',
+        title: 'Dispatch Reopened',
+      });
+      return true;
+    } catch (err) {
+      showToast(err?.message || 'Failed to reopen dispatch.', { type: 'error' });
+      return false;
+    }
+  };
+
+  const handleSetRiderStatus = async (riderProfileId, newStatus, reason) => {
+    try {
+      const updated = await setRiderApprovalStatus(riderProfileId, newStatus, reason);
+      const labelMap = {
+        approved: 'Approved',
+        rejected: 'Rejected',
+        suspended: 'Suspended',
+      };
+      showToast(
+        `${updated?.full_name || 'Rider'} status set to ${labelMap[newStatus] || newStatus}.`,
+        { type: newStatus === 'approved' ? 'success' : 'amber' }
+      );
+      return true;
+    } catch (err) {
+      showToast(err?.message || 'Failed to update rider status.', { type: 'error' });
+      return false;
     }
   };
 
@@ -516,11 +569,15 @@ export function AdminPortal() {
       {activeTab === 'dashboard' && (
         <AdminDashboardTab
           selectedDay={selectedDay}
+          selectedCycleDate={selectedCycleDate}
+          cycleHistory={cycleInfo.cycleHistory}
           onSelectDay={setSelectedDay}
+          onSelectCycleDate={setSelectedCycleDate}
           settings={settings}
           summary={summary}
-          onSetDispatchStatus={handleSetDispatchStatus}
-          onMarkAllReady={handleMarkAllReady}
+          onSendHostelToReady={handleSendHostelToReady}
+          onReleaseDispatch={handleReleaseDispatch}
+          onReopenDeliveredDispatch={handleReopenDeliveredDispatch}
           onOpenApprovals={() => {
             const nextSub =
               pendingUsers.length > 0
@@ -537,7 +594,6 @@ export function AdminPortal() {
             setApprovalsSubTab(nextSub);
             setActiveTab('approvals');
           }}
-          onNotify={(msg, type = 'success') => showToast(msg, { type })}
         />
       )}
 
@@ -607,6 +663,14 @@ export function AdminPortal() {
           onRejectJoinRequest={handleRejectJoinRequest}
           onApproveAndPurgeDeletion={handleApproveAndPurgeDeletion}
           onDismissDeletionRequest={handleDismissDeletionRequest}
+        />
+      )}
+
+      {activeTab === 'riders' && (
+        <AdminRidersTab
+          riderProfiles={riderProfiles}
+          auditLogs={riderAuditLogs}
+          onSetRiderStatus={handleSetRiderStatus}
         />
       )}
 
