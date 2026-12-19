@@ -145,7 +145,11 @@ let pendingRealtimeScopes = new Set();
 
 let initPromise = null;
 let inFlightRefreshPromise = null;
+let inFlightRefreshAuthUid = undefined;
+let inFlightRefreshTargetPortal = null;
 let pendingRefreshArgs = null;
+let refreshGeneration = 0;
+let adminDataLoadedUid = null;
 let googleCheckPromise = null;
 let authBootstrapActive = false;
 
@@ -282,6 +286,8 @@ function resetAdminOnDemandTracking() {
 }
 
 export function clearDataServiceCaches({ includePublic = false } = {}) {
+  refreshGeneration += 1;
+  adminDataLoadedUid = null;
   linkedAuthUserId = null;
   resetAdminOnDemandTracking();
   removeCacheKey(ADMIN_HINT_CACHE_KEY);
@@ -847,6 +853,11 @@ export function markAuthBootstrapActive() {
   authBootstrapActive = true;
 }
 
+export function isAdminDataReady() {
+  if (!isUsingLiveSupabase() || !remoteCache.isAdminVerified) return true;
+  return Boolean(remoteCache.currentAuthUserId && adminDataLoadedUid === remoteCache.currentAuthUserId);
+}
+
 export function getLastSyncedAt() {
   return lastSyncedAt;
 }
@@ -947,18 +958,29 @@ async function checkGoogleProviderSetting() {
   const { url, publishableKey, configured } = getSupabaseConfig();
   if (!configured || typeof fetch === 'undefined') return null;
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 4000)
+    : null;
+
   googleCheckPromise = fetch(`${url}/auth/v1/settings`, {
     headers: { apikey: publishableKey },
+    ...(controller ? { signal: controller.signal } : {}),
   })
     .then(async (res) => {
       if (!res.ok) return null;
       const json = await res.json();
       const enabled = Boolean(json?.external?.google);
       writeJsonCache(GOOGLE_OAUTH_CACHE_KEY, enabled);
+      if (backendState.googleOAuthEnabled !== enabled) {
+        backendState = { ...backendState, googleOAuthEnabled: enabled };
+        emitDataChange();
+      }
       return enabled;
     })
     .catch(() => null)
     .finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
       googleCheckPromise = null;
     });
 
@@ -1564,24 +1586,343 @@ async function fetchPublicHostelsFallback() {
   return res;
 }
 
-async function runRefreshSupabaseData({ authSession = undefined, force = false } = {}) {
+async function loadAdminOperationalData({ gen, authUid, accessState, currentDay, baseSettings }) {
+  try {
+    resetAdminOnDemandTracking();
+    const minDay = Math.max(1, currentDay - 1);
+    adminOverrideWindowStart = minDay;
+
+    const isMaster = canAccessMasterAdminSection(accessState);
+    const canViewHostels =
+      isMaster ||
+      hasAdminPermission(accessState, 'hostels', 'view') ||
+      hasAdminPermission(accessState, 'hostels', 'approve') ||
+      hasAdminPermission(accessState, 'dashboard', 'view') ||
+      hasAdminPermission(accessState, 'groups', 'view') ||
+      hasAdminPermission(accessState, 'students', 'view') ||
+      hasAdminPermission(accessState, 'students', 'approve');
+    const canViewUsers =
+      isMaster ||
+      hasAdminPermission(accessState, 'students', 'view') ||
+      hasAdminPermission(accessState, 'students', 'approve') ||
+      hasAdminPermission(accessState, 'dashboard', 'view') ||
+      hasAdminPermission(accessState, 'groups', 'view') ||
+      hasAdminPermission(accessState, 'groups', 'approve') ||
+      hasAdminPermission(accessState, 'hostels', 'approve');
+    const canViewOverrides =
+      isMaster ||
+      hasAdminPermission(accessState, 'students', 'view') ||
+      hasAdminPermission(accessState, 'dashboard', 'view');
+    const canViewDashboard = isMaster || hasAdminPermission(accessState, 'dashboard', 'view');
+    const canViewSettings = isMaster;
+    const canViewInventory = isMaster || hasAdminPermission(accessState, 'inventory', 'view');
+    const canViewGroups =
+      isMaster ||
+      hasAdminPermission(accessState, 'groups', 'view') ||
+      hasAdminPermission(accessState, 'groups', 'approve') ||
+      hasAdminPermission(accessState, 'dashboard', 'view');
+    const canViewRiders =
+      isMaster ||
+      hasAdminPermission(accessState, 'riders', 'view') ||
+      hasAdminPermission(accessState, 'riders', 'approve');
+
+    const emptyArr = Promise.resolve({ data: [], error: null });
+    const emptyObj = Promise.resolve({ data: null, error: null });
+
+    // Wave 1: Core dashboard & approval data (limits burst concurrency on Supabase Free tier)
+    const [hostelsRes, usersRes, ovrRes, boardRes, settingsRes] = await Promise.all([
+      canViewHostels
+        ? runAdminHostelSelect((cols) =>
+            supabase
+              .from('hostels')
+              .select(cols)
+              .order('created_at', { ascending: true })
+              .limit(500)
+          )
+        : emptyArr,
+      canViewUsers
+        ? fetchAllPages(
+            (from, to) =>
+              runUserSelectWithSchemaFallback((cols) =>
+                supabase
+                  .from('users')
+                  .select(cols)
+                  .order('created_at', { ascending: false })
+                  .range(from, to)
+              ),
+            1000,
+            5000
+          )
+        : emptyArr,
+      canViewOverrides
+        ? fetchAllPages(
+            (from, to) =>
+              supabase
+                .from('availability_overrides')
+                .select(OVERRIDE_COLUMNS)
+                .gte('ramadan_day', minDay)
+                .order('ramadan_day', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to),
+            1000,
+            15000
+          )
+        : emptyArr,
+      canViewDashboard
+        ? supabase.rpc('admin_get_dispatch_board', {
+            p_ramadan_day: currentDay,
+            p_cycle_date: null,
+          })
+        : emptyObj,
+      canViewSettings
+        ? supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle()
+        : emptyObj,
+    ]);
+
+    if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
+
+    const wave1Patch = {};
+    if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
+      wave1Patch.hostels = hostelsRes.data;
+      hostelsLastSyncedAt = Date.now();
+    }
+    if (!usersRes.error && Array.isArray(usersRes.data)) {
+      wave1Patch.users = usersRes.data.map(normalizeUserRecord).filter(Boolean);
+    }
+    if (!ovrRes.error && Array.isArray(ovrRes.data)) {
+      wave1Patch.availability_overrides = ovrRes.data;
+    }
+    if (!boardRes.error && boardRes.data) {
+      wave1Patch.daily_dispatches = Array.isArray(boardRes.data.dispatches)
+        ? boardRes.data.dispatches
+        : [];
+      wave1Patch.cycleHistory = Array.isArray(boardRes.data.cycle_history)
+        ? boardRes.data.cycle_history
+        : [];
+      wave1Patch.dispatchCycleInfo = {
+        currentRamadanDay: Number(boardRes.data.current_ramadan_day) || currentDay,
+        currentCycleDate: boardRes.data.current_cycle_date || null,
+        currentCycleStartedAt: boardRes.data.current_cycle_started_at || null,
+        dispatchResetTime:
+          boardRes.data.dispatch_reset_time || baseSettings.dispatch_reset_time || '06:00',
+      };
+    }
+    if (!settingsRes.error && settingsRes.data) {
+      wave1Patch.app_settings = {
+        enable_android_browser_gate: false,
+        play_store_url: DEFAULT_PLAY_STORE_URL,
+        ...settingsRes.data,
+      };
+    }
+
+    remoteCache = { ...remoteCache, ...wave1Patch };
+    adminDataLoadedUid = authUid;
+    lastSyncedAt = Date.now();
+    emitDataChange();
+
+    // Wave 2: Secondary tabs, groups, riders, inventory, and governance audit logs
+    const [
+      delRes,
+      invCatRes,
+      invItemRes,
+      grpRes,
+      memRes,
+      jrRes,
+      ridersRes,
+      rAuditRes,
+      dAuditRes,
+      masterOverviewRes,
+      admProfilesRes,
+      admPermsRes,
+      admAuditRes,
+    ] = await Promise.all([
+      isMaster
+        ? supabase
+            .from('deletion_requests')
+            .select(DELETION_REQUEST_COLUMNS)
+            .order('requested_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      canViewInventory
+        ? supabase
+            .from('inventory_categories')
+            .select(INVENTORY_CATEGORY_COLUMNS)
+            .order('created_at', { ascending: true })
+            .limit(200)
+        : emptyArr,
+      canViewInventory
+        ? supabase
+            .from('inventory_items')
+            .select(INVENTORY_ITEM_COLUMNS)
+            .order('name', { ascending: true })
+            .limit(1000)
+        : emptyArr,
+      canViewGroups
+        ? supabase
+            .from('stay_groups')
+            .select(STAY_GROUP_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      canViewGroups
+        ? supabase
+            .from('group_memberships')
+            .select(GROUP_MEMBERSHIP_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(2000)
+        : emptyArr,
+      canViewGroups
+        ? supabase
+            .from('group_join_requests')
+            .select(GROUP_JOIN_REQUEST_COLUMNS)
+            .order('requested_at', { ascending: false })
+            .limit(1000)
+        : emptyArr,
+      canViewRiders
+        ? supabase
+            .from('rider_profiles')
+            .select(RIDER_PROFILE_COLUMNS)
+            .order('registered_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      canViewRiders
+        ? supabase
+            .from('rider_status_audit_logs')
+            .select(RIDER_AUDIT_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      canViewDashboard
+        ? supabase
+            .from('dispatch_audit_logs')
+            .select(DISPATCH_AUDIT_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      isMaster ? supabase.rpc('get_master_admin_overview') : emptyObj,
+      isMaster
+        ? supabase
+            .from('admin_profiles')
+            .select(ADMIN_PROFILE_COLUMNS)
+            .order('registered_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+      isMaster
+        ? supabase.from('admin_permissions').select(ADMIN_PERMISSION_COLUMNS).limit(5000)
+        : emptyArr,
+      isMaster
+        ? supabase
+            .from('admin_audit_logs')
+            .select(ADMIN_AUDIT_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(500)
+        : emptyArr,
+    ]);
+
+    if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
+
+    const wave2Patch = {};
+    if (!ridersRes.error && Array.isArray(ridersRes.data)) {
+      wave2Patch.rider_profiles = ridersRes.data;
+    }
+    if (!rAuditRes.error && Array.isArray(rAuditRes.data)) {
+      wave2Patch.rider_status_audit_logs = rAuditRes.data;
+    }
+    if (!dAuditRes.error && Array.isArray(dAuditRes.data)) {
+      wave2Patch.dispatch_audit_logs = dAuditRes.data;
+    }
+    if (!masterOverviewRes.error && masterOverviewRes.data) {
+      wave2Patch.masterAdminOverview = masterOverviewRes.data;
+    }
+    if (!admProfilesRes.error && Array.isArray(admProfilesRes.data)) {
+      wave2Patch.admin_profiles = admProfilesRes.data;
+    }
+    if (!admPermsRes.error && Array.isArray(admPermsRes.data)) {
+      wave2Patch.admin_permissions = admPermsRes.data;
+    }
+    if (!admAuditRes.error && Array.isArray(admAuditRes.data)) {
+      wave2Patch.admin_audit_logs = admAuditRes.data;
+    }
+    if (!delRes.error && Array.isArray(delRes.data)) {
+      wave2Patch.deletion_requests = delRes.data;
+    } else if (isMissingRelationError(delRes.error, 'deletion_requests')) {
+      wave2Patch.deletion_requests = readFallbackDeletionRequests();
+    }
+    if (
+      !invCatRes.error &&
+      !invItemRes.error &&
+      Array.isArray(invCatRes.data) &&
+      Array.isArray(invItemRes.data)
+    ) {
+      wave2Patch.inventory_categories = invCatRes.data;
+      wave2Patch.inventory_items = invItemRes.data.map(normalizeInventoryItemRow);
+      backendState.inventorySchemaReady = true;
+    } else if (
+      isMissingRelationError(invCatRes.error, 'inventory_categories') ||
+      isMissingRelationError(invItemRes.error, 'inventory_items')
+    ) {
+      const fallbackInv = readFallbackInventory();
+      wave2Patch.inventory_categories = fallbackInv.inventory_categories;
+      wave2Patch.inventory_items = fallbackInv.inventory_items;
+      backendState.inventorySchemaReady = false;
+    }
+    if (
+      !grpRes.error &&
+      !memRes.error &&
+      !jrRes.error &&
+      Array.isArray(grpRes.data) &&
+      Array.isArray(memRes.data) &&
+      Array.isArray(jrRes.data)
+    ) {
+      wave2Patch.stay_groups = grpRes.data;
+      wave2Patch.group_memberships = memRes.data;
+      wave2Patch.group_join_requests = jrRes.data;
+      groupSchemaReady = true;
+      backendState.groupSchemaReady = true;
+    } else if (
+      isMissingRelationError(grpRes.error, 'stay_groups') ||
+      isMissingRelationError(memRes.error, 'group_memberships') ||
+      isMissingRelationError(jrRes.error, 'group_join_requests')
+    ) {
+      wave2Patch.stay_groups = [];
+      wave2Patch.group_memberships = [];
+      wave2Patch.group_join_requests = [];
+      groupSchemaReady = false;
+      backendState.groupSchemaReady = false;
+    }
+
+    remoteCache = { ...remoteCache, ...wave2Patch };
+    lastSyncedAt = Date.now();
+  } finally {
+    if (gen === refreshGeneration) {
+      backendState = { ...backendState, hydrating: false };
+      emitDataChange();
+    }
+  }
+}
+
+async function runRefreshSupabaseData({ authSession = undefined, force = false, targetPortal = null } = {}) {
   if (!supabase) {
     backendState = { ...backendState, mode: 'local_fallback', schemaReady: false };
     emitDataChange();
     return;
   }
 
+  const myGen = ++refreshGeneration;
   ensureVisibilityListener();
   backendState = { ...backendState, hydrating: true };
   notifyListenersOnly();
 
   try {
-    const [googleEnabled, session] = await Promise.all([
-      checkGoogleProviderSetting(),
+    // Probe Google OAuth provider setting in the background so it never blocks auth/bootstrap hydration
+    void checkGoogleProviderSetting();
+
+    const session =
       authSession === undefined
-        ? supabase.auth.getSession().then((r) => r?.data?.session || null)
-        : Promise.resolve(authSession),
-    ]);
+        ? await supabase.auth.getSession().then((r) => r?.data?.session || null)
+        : authSession;
+
+    if (myGen !== refreshGeneration) return;
 
     const cachedConfigEntry = force
       ? null
@@ -1596,6 +1937,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     if (!session?.user) {
       writeAdminHint(null, false);
       linkedAuthUserId = null;
+      adminDataLoadedUid = null;
 
       let publicCfg = cachedConfigEntry?.data || null;
       let publicHostels = hasFreshPublicHostels ? cachedHostelsEntry.data : null;
@@ -1604,6 +1946,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         let usedBootstrap = false;
         if (publicBootstrapRpcAvailable) {
           const bootRes = await supabase.rpc('get_public_bootstrap');
+          if (myGen !== refreshGeneration) return;
           if (!bootRes.error && bootRes.data?.config) {
             publicCfg = bootRes.data.config;
             publicHostels = Array.isArray(bootRes.data.hostels) ? bootRes.data.hostels : [];
@@ -1617,7 +1960,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
               mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
               schemaReady: false,
               inventorySchemaReady: backendState.inventorySchemaReady,
-              googleOAuthEnabled: googleEnabled,
+              googleOAuthEnabled: backendState.googleOAuthEnabled,
               lastError: bootRes.error.message,
               hydrating: false,
             };
@@ -1631,12 +1974,13 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
             publicCfg ? Promise.resolve({ data: publicCfg, error: null }) : supabase.rpc('get_public_app_config'),
             publicHostels ? Promise.resolve({ data: publicHostels, error: null }) : fetchPublicHostelsFallback(),
           ]);
+          if (myGen !== refreshGeneration) return;
           if (cfgRes.error) {
             backendState = {
               mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
               schemaReady: false,
               inventorySchemaReady: backendState.inventorySchemaReady,
-              googleOAuthEnabled: googleEnabled,
+              googleOAuthEnabled: backendState.googleOAuthEnabled,
               lastError: cfgRes.error.message,
               hydrating: false,
             };
@@ -1695,7 +2039,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         mode: 'supabase',
         schemaReady: true,
         inventorySchemaReady: backendState.inventorySchemaReady,
-        googleOAuthEnabled: googleEnabled,
+        googleOAuthEnabled: backendState.googleOAuthEnabled,
         lastError: null,
         hydrating: false,
       };
@@ -1704,16 +2048,24 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       return;
     }
 
-    // 2. AUTHENTICATED USER (Student / Guide / Admin)
+    // 2. AUTHENTICATED USER (Student / Guide / Admin / Rider)
     const authUid = session.user.id;
     const isAdminHint = readAdminHint(authUid);
-
-    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (skip on /rider or /admin)
     const onRiderRoute =
       typeof window !== 'undefined' && window.location?.pathname?.startsWith('/rider');
     const onAdminRoute =
       typeof window !== 'undefined' && window.location?.pathname?.startsWith('/admin');
-    if (!force && !isAdminHint && !onRiderRoute && !onAdminRoute && hasFreshPublicConfig && hasFreshPublicHostels) {
+    const effectiveTarget = targetPortal || (onAdminRoute ? 'admin' : onRiderRoute ? 'rider' : null);
+
+    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (skip on /rider or /admin)
+    if (
+      !force &&
+      !isAdminHint &&
+      effectiveTarget !== 'rider' &&
+      effectiveTarget !== 'admin' &&
+      hasFreshPublicConfig &&
+      hasFreshPublicHostels
+    ) {
       const expectedDay = Number(cachedConfigEntry.data.current_ramadan_day) || 14;
       const cachedRecipient = readRecipientBundleSnapshot(authUid, expectedDay);
       if (cachedRecipient) {
@@ -1721,6 +2073,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           ? mergeHostelRows(cachedHostelsEntry.data, [cachedRecipient.assignedHostel])
           : cachedHostelsEntry.data;
         linkedAuthUserId = authUid;
+        adminDataLoadedUid = null;
         remoteCache = {
           ...remoteCache,
           app_settings: applyPublicConfigToSettings(remoteCache.app_settings, cachedConfigEntry.data),
@@ -1745,7 +2098,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           mode: 'supabase',
           schemaReady: true,
           inventorySchemaReady: backendState.inventorySchemaReady,
-          googleOAuthEnabled: googleEnabled,
+          googleOAuthEnabled: backendState.googleOAuthEnabled,
           lastError: null,
           hydrating: false,
         };
@@ -1767,10 +2120,11 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
 
     // 2b. Single-call authenticated bootstrap RPC (replaces up to 6 calls!)
     if (recipientBootstrapRpcAvailable) {
-      const includeHostels = !isAdminHint && !hasFreshPublicHostels;
+      const includeHostels = !isAdminHint && !hasFreshPublicHostels && effectiveTarget !== 'admin' && effectiveTarget !== 'rider';
       const bootRes = await supabase.rpc('get_recipient_bootstrap', {
         p_include_hostels: includeHostels,
       });
+      if (myGen !== refreshGeneration) return;
       if (!bootRes.error && bootRes.data?.config) {
         usedRecipientBootstrap = true;
         publicCfg = bootRes.data.config;
@@ -1794,7 +2148,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
           schemaReady: false,
           inventorySchemaReady: backendState.inventorySchemaReady,
-          googleOAuthEnabled: googleEnabled,
+          googleOAuthEnabled: backendState.googleOAuthEnabled,
           lastError: bootRes.error.message,
           hydrating: false,
         };
@@ -1805,7 +2159,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
 
     // 2c. Backward-compatible fallback if migration 202612190002 is not yet applied
     if (!usedRecipientBootstrap) {
-      const needsPublicHostels = !isAdminHint && !hasFreshPublicHostels;
+      const needsPublicHostels = !isAdminHint && !hasFreshPublicHostels && effectiveTarget !== 'admin' && effectiveTarget !== 'rider';
       const [configRes, linkRes, hostRes] = await Promise.all([
         hasFreshPublicConfig
           ? Promise.resolve({ data: cachedConfigEntry.data, error: null })
@@ -1819,13 +2173,14 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
             : Promise.resolve({ data: null, error: null, skipped: true }),
         needsPublicHostels ? fetchPublicHostelsFallback() : Promise.resolve(null),
       ]);
+      if (myGen !== refreshGeneration) return;
 
       if (configRes.error) {
         backendState = {
           mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
           schemaReady: false,
           inventorySchemaReady: backendState.inventorySchemaReady,
-          googleOAuthEnabled: googleEnabled,
+          googleOAuthEnabled: backendState.googleOAuthEnabled,
           lastError: configRes.error.message,
           hydrating: false,
         };
@@ -1877,9 +2232,14 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       }
     }
 
+    // Only call get_my_admin_access_state when on /admin, already flagged admin, or forced refresh
+    const needsAdminAccess = Boolean(
+      effectiveTarget === 'admin' || isAdmin || isAdminHint || force
+    );
     let nextAdminAccess = { ...EMPTY_ADMIN_ACCESS };
-    if (authUid) {
+    if (authUid && needsAdminAccess) {
       const accessRes = await supabase.rpc('get_my_admin_access_state');
+      if (myGen !== refreshGeneration) return;
       if (!accessRes.error && accessRes.data) {
         nextAdminAccess = {
           ...EMPTY_ADMIN_ACCESS,
@@ -1895,6 +2255,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
 
     writeAdminHint(authUid, isAdmin);
 
+    const sameAdminUser = isAdmin && remoteCache.currentAuthUserId === authUid && adminDataLoadedUid === authUid;
     let nextCache = {
       ...remoteCache,
       app_settings: applyPublicConfigToSettings(remoteCache.app_settings, publicCfg || {}),
@@ -1902,315 +2263,66 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       currentAuthEmail: session.user.email?.toLowerCase() || null,
       isAdminVerified: isAdmin,
       adminAccess: nextAdminAccess,
-      admin_profiles: [],
-      admin_permissions: [],
-      admin_audit_logs: [],
-      masterAdminOverview: null,
+      ...(!sameAdminUser
+        ? {
+            admin_profiles: [],
+            admin_permissions: [],
+            admin_audit_logs: [],
+            masterAdminOverview: null,
+          }
+        : {}),
     };
 
     if (isAdmin) {
-      resetAdminOnDemandTracking();
+      if (adminDataLoadedUid !== authUid) {
+        adminDataLoadedUid = null;
+      }
       const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
-      const minDay = Math.max(1, currentDay - 1);
-      adminOverrideWindowStart = minDay;
+      remoteCache = nextCache;
+      lastSyncedAt = Date.now();
+      backendState = {
+        mode: 'supabase',
+        schemaReady: true,
+        inventorySchemaReady: backendState.inventorySchemaReady,
+        googleOAuthEnabled: backendState.googleOAuthEnabled,
+        lastError: null,
+        hydrating: true,
+      };
+      syncRealtimeSubscriptions();
+      emitDataChange();
 
-      const isMaster = canAccessMasterAdminSection(nextAdminAccess);
-      const canViewHostels =
-        isMaster ||
-        hasAdminPermission(nextAdminAccess, 'hostels', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'hostels', 'approve') ||
-        hasAdminPermission(nextAdminAccess, 'dashboard', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'students', 'approve');
-      const canViewUsers =
-        isMaster ||
-        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'students', 'approve') ||
-        hasAdminPermission(nextAdminAccess, 'dashboard', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'groups', 'approve') ||
-        hasAdminPermission(nextAdminAccess, 'hostels', 'approve');
-      const canViewOverrides =
-        isMaster ||
-        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
-      const canViewDashboard = isMaster || hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
-      const canViewSettings = isMaster;
-      const canViewInventory = isMaster || hasAdminPermission(nextAdminAccess, 'inventory', 'view');
-      const canViewGroups =
-        isMaster ||
-        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'groups', 'approve') ||
-        hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
-      const canViewRiders =
-        isMaster ||
-        hasAdminPermission(nextAdminAccess, 'riders', 'view') ||
-        hasAdminPermission(nextAdminAccess, 'riders', 'approve');
+      const adminLoadPromise = loadAdminOperationalData({
+        gen: myGen,
+        authUid,
+        accessState: nextAdminAccess,
+        currentDay,
+        baseSettings: nextCache.app_settings,
+      });
 
-      const emptyArr = Promise.resolve({ data: [], error: null });
-      const emptyObj = Promise.resolve({ data: null, error: null });
+      if (force) {
+        await adminLoadPromise;
+      } else {
+        void adminLoadPromise.catch(() => {});
+      }
+      return;
+    }
 
-      const [
-        hostelsRes,
-        usersRes,
-        ovrRes,
-        boardRes,
-        settingsRes,
-        delRes,
-        invCatRes,
-        invItemRes,
-        grpRes,
-        memRes,
-        jrRes,
-        ridersRes,
-        rAuditRes,
-        dAuditRes,
-        masterOverviewRes,
-        admProfilesRes,
-        admPermsRes,
-        admAuditRes,
-      ] = await Promise.all([
-        canViewHostels
-          ? runAdminHostelSelect((cols) =>
-              supabase
-                .from('hostels')
-                .select(cols)
-                .order('created_at', { ascending: true })
-                .limit(500)
-            )
-          : emptyArr,
-        canViewUsers
-          ? fetchAllPages(
-              (from, to) =>
-                runUserSelectWithSchemaFallback((cols) =>
-                  supabase
-                    .from('users')
-                    .select(cols)
-                    .order('created_at', { ascending: false })
-                    .range(from, to)
-                ),
-              1000,
-              5000
-            )
-          : emptyArr,
-        canViewOverrides
-          ? fetchAllPages(
-              (from, to) =>
-                supabase
-                  .from('availability_overrides')
-                  .select(OVERRIDE_COLUMNS)
-                  .gte('ramadan_day', minDay)
-                  .order('ramadan_day', { ascending: true })
-                  .order('id', { ascending: true })
-                  .range(from, to),
-              1000,
-              15000
-            )
-          : emptyArr,
-        canViewDashboard
-          ? supabase.rpc('admin_get_dispatch_board', {
-              p_ramadan_day: currentDay,
-              p_cycle_date: null,
-            })
-          : emptyObj,
-        canViewSettings
-          ? supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle()
-          : emptyObj,
-        isMaster
-          ? supabase
-              .from('deletion_requests')
-              .select(DELETION_REQUEST_COLUMNS)
-              .order('requested_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        canViewInventory
-          ? supabase
-              .from('inventory_categories')
-              .select(INVENTORY_CATEGORY_COLUMNS)
-              .order('created_at', { ascending: true })
-              .limit(200)
-          : emptyArr,
-        canViewInventory
-          ? supabase
-              .from('inventory_items')
-              .select(INVENTORY_ITEM_COLUMNS)
-              .order('name', { ascending: true })
-              .limit(1000)
-          : emptyArr,
-        canViewGroups
-          ? supabase
-              .from('stay_groups')
-              .select(STAY_GROUP_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        canViewGroups
-          ? supabase
-              .from('group_memberships')
-              .select(GROUP_MEMBERSHIP_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(2000)
-          : emptyArr,
-        canViewGroups
-          ? supabase
-              .from('group_join_requests')
-              .select(GROUP_JOIN_REQUEST_COLUMNS)
-              .order('requested_at', { ascending: false })
-              .limit(1000)
-          : emptyArr,
-        canViewRiders
-          ? supabase
-              .from('rider_profiles')
-              .select(RIDER_PROFILE_COLUMNS)
-              .order('registered_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        canViewRiders
-          ? supabase
-              .from('rider_status_audit_logs')
-              .select(RIDER_AUDIT_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        canViewDashboard
-          ? supabase
-              .from('dispatch_audit_logs')
-              .select(DISPATCH_AUDIT_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        isMaster ? supabase.rpc('get_master_admin_overview') : emptyObj,
-        isMaster
-          ? supabase
-              .from('admin_profiles')
-              .select(ADMIN_PROFILE_COLUMNS)
-              .order('registered_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-        isMaster
-          ? supabase.from('admin_permissions').select(ADMIN_PERMISSION_COLUMNS).limit(5000)
-          : emptyArr,
-        isMaster
-          ? supabase
-              .from('admin_audit_logs')
-              .select(ADMIN_AUDIT_COLUMNS)
-              .order('created_at', { ascending: false })
-              .limit(500)
-          : emptyArr,
-      ]);
+    // Non-admin recipient (student / guide / rider)
+    adminDataLoadedUid = null;
+    nextCache.users = linkedUser ? [linkedUser] : [];
+    nextCache.stay_groups = [];
+    nextCache.group_memberships = [];
+    nextCache.group_join_requests = [];
+    nextCache.deletion_requests = [];
+    nextCache.inventory_categories = [];
+    nextCache.inventory_items = [];
 
-      if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
-        nextCache.hostels = hostelsRes.data;
-        hostelsLastSyncedAt = Date.now();
-      }
-      if (!usersRes.error && Array.isArray(usersRes.data)) {
-        nextCache.users = usersRes.data.map(normalizeUserRecord).filter(Boolean);
-      }
-      if (!ovrRes.error && Array.isArray(ovrRes.data)) {
-        nextCache.availability_overrides = ovrRes.data;
-      }
-      if (!boardRes.error && boardRes.data) {
-        nextCache.daily_dispatches = Array.isArray(boardRes.data.dispatches)
-          ? boardRes.data.dispatches
-          : [];
-        nextCache.cycleHistory = Array.isArray(boardRes.data.cycle_history)
-          ? boardRes.data.cycle_history
-          : [];
-        nextCache.dispatchCycleInfo = {
-          currentRamadanDay: Number(boardRes.data.current_ramadan_day) || currentDay,
-          currentCycleDate: boardRes.data.current_cycle_date || null,
-          currentCycleStartedAt: boardRes.data.current_cycle_started_at || null,
-          dispatchResetTime: boardRes.data.dispatch_reset_time || nextCache.app_settings.dispatch_reset_time || '06:00',
-        };
-      }
-      if (!ridersRes.error && Array.isArray(ridersRes.data)) {
-        nextCache.rider_profiles = ridersRes.data;
-      }
-      if (!rAuditRes.error && Array.isArray(rAuditRes.data)) {
-        nextCache.rider_status_audit_logs = rAuditRes.data;
-      }
-      if (!dAuditRes.error && Array.isArray(dAuditRes.data)) {
-        nextCache.dispatch_audit_logs = dAuditRes.data;
-      }
-      if (!masterOverviewRes.error && masterOverviewRes.data) {
-        nextCache.masterAdminOverview = masterOverviewRes.data;
-      }
-      if (!admProfilesRes.error && Array.isArray(admProfilesRes.data)) {
-        nextCache.admin_profiles = admProfilesRes.data;
-      }
-      if (!admPermsRes.error && Array.isArray(admPermsRes.data)) {
-        nextCache.admin_permissions = admPermsRes.data;
-      }
-      if (!admAuditRes.error && Array.isArray(admAuditRes.data)) {
-        nextCache.admin_audit_logs = admAuditRes.data;
-      }
-      if (!settingsRes.error && settingsRes.data) {
-        nextCache.app_settings = {
-          enable_android_browser_gate: false,
-          play_store_url: DEFAULT_PLAY_STORE_URL,
-          ...settingsRes.data,
-        };
-      }
-      if (!delRes.error && Array.isArray(delRes.data)) {
-        nextCache.deletion_requests = delRes.data;
-      } else if (isMissingRelationError(delRes.error, 'deletion_requests')) {
-        nextCache.deletion_requests = readFallbackDeletionRequests();
-      }
-      if (
-        !invCatRes.error &&
-        !invItemRes.error &&
-        Array.isArray(invCatRes.data) &&
-        Array.isArray(invItemRes.data)
-      ) {
-        nextCache.inventory_categories = invCatRes.data;
-        nextCache.inventory_items = invItemRes.data.map(normalizeInventoryItemRow);
-        backendState.inventorySchemaReady = true;
-      } else if (
-        isMissingRelationError(invCatRes.error, 'inventory_categories') ||
-        isMissingRelationError(invItemRes.error, 'inventory_items')
-      ) {
-        const fallbackInv = readFallbackInventory();
-        nextCache.inventory_categories = fallbackInv.inventory_categories;
-        nextCache.inventory_items = fallbackInv.inventory_items;
-        backendState.inventorySchemaReady = false;
-      }
-      if (
-        !grpRes.error &&
-        !memRes.error &&
-        !jrRes.error &&
-        Array.isArray(grpRes.data) &&
-        Array.isArray(memRes.data) &&
-        Array.isArray(jrRes.data)
-      ) {
-        nextCache.stay_groups = grpRes.data;
-        nextCache.group_memberships = memRes.data;
-        nextCache.group_join_requests = jrRes.data;
-        groupSchemaReady = true;
-        backendState.groupSchemaReady = true;
-      } else if (
-        isMissingRelationError(grpRes.error, 'stay_groups') ||
-        isMissingRelationError(memRes.error, 'group_memberships') ||
-        isMissingRelationError(jrRes.error, 'group_join_requests')
-      ) {
-        nextCache.stay_groups = [];
-        nextCache.group_memberships = [];
-        nextCache.group_join_requests = [];
-        groupSchemaReady = false;
-        backendState.groupSchemaReady = false;
-      }
-    } else {
-      // Non-admin recipient (student / guide)
-      nextCache.users = linkedUser ? [linkedUser] : [];
-      nextCache.stay_groups = [];
-      nextCache.group_memberships = [];
-      nextCache.group_join_requests = [];
-      nextCache.deletion_requests = [];
-      nextCache.inventory_categories = [];
-      nextCache.inventory_items = [];
-
-      if (!Array.isArray(publicHostels)) {
+    if (!Array.isArray(publicHostels)) {
+      if (effectiveTarget === 'admin' || effectiveTarget === 'rider') {
+        publicHostels = nextCache.hostels;
+      } else {
         const hostRes = await fetchPublicHostelsFallback();
+        if (myGen !== refreshGeneration) return;
         if (!hostRes.error && Array.isArray(hostRes.data)) {
           publicHostels = hostRes.data;
           writeJsonCache(PUBLIC_HOSTELS_CACHE_KEY, publicHostels);
@@ -2219,94 +2331,102 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           publicHostels = nextCache.hostels;
         }
       }
-      nextCache.hostels = publicHostels;
+    }
+    nextCache.hostels = publicHostels;
 
-      if (usedRecipientBootstrap) {
-        if (assignedHostel) {
-          nextCache.hostels = mergeHostelRows(nextCache.hostels, [assignedHostel]);
+    if (usedRecipientBootstrap) {
+      if (assignedHostel) {
+        nextCache.hostels = mergeHostelRows(nextCache.hostels, [assignedHostel]);
+      }
+      nextCache.myGroupState = prefetchedGroupState || { ...EMPTY_GROUP_STATE };
+      if (prefetchedGroupState) {
+        groupSchemaReady = true;
+        backendState.groupSchemaReady = true;
+      } else if (linkedUser && groupSchemaReady) {
+        const gsRes = await supabase.rpc('get_my_group_state');
+        if (myGen !== refreshGeneration) return;
+        if (!gsRes.error && gsRes.data) {
+          nextCache.myGroupState = gsRes.data;
+        } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
+          groupSchemaReady = false;
+          backendState.groupSchemaReady = false;
         }
-        nextCache.myGroupState = prefetchedGroupState || { ...EMPTY_GROUP_STATE };
-        if (prefetchedGroupState) {
-          groupSchemaReady = true;
-          backendState.groupSchemaReady = true;
-        } else if (linkedUser && groupSchemaReady) {
-          const gsRes = await supabase.rpc('get_my_group_state');
-          if (!gsRes.error && gsRes.data) {
-            nextCache.myGroupState = gsRes.data;
-          } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
-            groupSchemaReady = false;
-            backendState.groupSchemaReady = false;
-          }
-        }
-        nextCache.availability_overrides = prefetchedOverrides || [];
-        nextCache.daily_dispatches = prefetchedDispatches || [];
-      } else {
-        if (linkedUser && groupSchemaReady) {
-          const gsRes = await supabase.rpc('get_my_group_state');
-          if (!gsRes.error && gsRes.data) {
-            nextCache.myGroupState = gsRes.data;
-          } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
-            groupSchemaReady = false;
-            backendState.groupSchemaReady = false;
-            nextCache.myGroupState = { ...EMPTY_GROUP_STATE };
-          }
-        } else {
+      }
+      nextCache.availability_overrides = prefetchedOverrides || [];
+      nextCache.daily_dispatches = prefetchedDispatches || [];
+    } else {
+      if (linkedUser && groupSchemaReady) {
+        const gsRes = await supabase.rpc('get_my_group_state');
+        if (myGen !== refreshGeneration) return;
+        if (!gsRes.error && gsRes.data) {
+          nextCache.myGroupState = gsRes.data;
+        } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
+          groupSchemaReady = false;
+          backendState.groupSchemaReady = false;
           nextCache.myGroupState = { ...EMPTY_GROUP_STATE };
         }
-        if (
-          linkedUser?.hostel_id &&
-          (linkedUser.status === 'pending' ||
-            nextCache.hostels.some((h) => h.id === linkedUser.hostel_id && h.status === 'pending') ||
-            !nextCache.hostels.some((h) => h.id === linkedUser.hostel_id))
-        ) {
-          let myHostelRes = await supabase.rpc('get_my_assigned_hostel');
-          if (myHostelRes.error && isMissingFunctionError(myHostelRes.error, 'get_my_assigned_hostel')) {
-            myHostelRes = await supabase
-              .from('hostels')
-              .select(PUBLIC_HOSTEL_COLUMNS)
-              .order('created_at', { ascending: true })
-              .limit(500);
-          }
-          if (!myHostelRes.error && Array.isArray(myHostelRes.data)) {
-            nextCache.hostels = mergeHostelRows(nextCache.hostels, myHostelRes.data);
-          }
+      } else {
+        nextCache.myGroupState = { ...EMPTY_GROUP_STATE };
+      }
+      if (
+        linkedUser?.hostel_id &&
+        (linkedUser.status === 'pending' ||
+          nextCache.hostels.some((h) => h.id === linkedUser.hostel_id && h.status === 'pending') ||
+          !nextCache.hostels.some((h) => h.id === linkedUser.hostel_id))
+      ) {
+        let myHostelRes = await supabase.rpc('get_my_assigned_hostel');
+        if (myHostelRes.error && isMissingFunctionError(myHostelRes.error, 'get_my_assigned_hostel')) {
+          myHostelRes = await supabase
+            .from('hostels')
+            .select(PUBLIC_HOSTEL_COLUMNS)
+            .order('created_at', { ascending: true })
+            .limit(500);
         }
-
-        if (linkedUser && linkedUser.status === 'approved') {
-          const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
-          const [ovrRes, dispRes] = await Promise.all([
-            supabase
-              .from('availability_overrides')
-              .select(OVERRIDE_COLUMNS)
-              .eq('user_id', linkedUser.id)
-              .limit(30),
-            linkedUser.hostel_id
-              ? supabase
-                  .from('daily_dispatches')
-                  .select(DISPATCH_COLUMNS)
-                  .eq('hostel_id', linkedUser.hostel_id)
-                  .eq('ramadan_day', currentDay)
-                  .limit(1)
-              : Promise.resolve({ data: [], error: null }),
-          ]);
-          if (!ovrRes.error && Array.isArray(ovrRes.data)) {
-            nextCache.availability_overrides = ovrRes.data;
-          }
-          if (!dispRes.error && Array.isArray(dispRes.data)) {
-            nextCache.daily_dispatches = dispRes.data;
-          }
-        } else {
-          nextCache.availability_overrides = [];
-          nextCache.daily_dispatches = [];
+        if (myGen !== refreshGeneration) return;
+        if (!myHostelRes.error && Array.isArray(myHostelRes.data)) {
+          nextCache.hostels = mergeHostelRows(nextCache.hostels, myHostelRes.data);
         }
       }
 
+      if (linkedUser && linkedUser.status === 'approved') {
+        const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
+        const [ovrRes, dispRes] = await Promise.all([
+          supabase
+            .from('availability_overrides')
+            .select(OVERRIDE_COLUMNS)
+            .eq('user_id', linkedUser.id)
+            .limit(30),
+          linkedUser.hostel_id
+            ? supabase
+                .from('daily_dispatches')
+                .select(DISPATCH_COLUMNS)
+                .eq('hostel_id', linkedUser.hostel_id)
+                .eq('ramadan_day', currentDay)
+                .limit(1)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (myGen !== refreshGeneration) return;
+        if (!ovrRes.error && Array.isArray(ovrRes.data)) {
+          nextCache.availability_overrides = ovrRes.data;
+        }
+        if (!dispRes.error && Array.isArray(dispRes.data)) {
+          nextCache.daily_dispatches = dispRes.data;
+        }
+      } else {
+        nextCache.availability_overrides = [];
+        nextCache.daily_dispatches = [];
+      }
+    }
+
+    if (effectiveTarget !== 'admin' && effectiveTarget !== 'rider') {
       saveRecipientBundleSnapshot(authUid, nextCache);
     }
 
-    // Always resolve authenticated user's own rider profile (independent of Admin / Student role)
-    if (authUid) {
+    // Only resolve rider profile during auth hydration on /rider (or explicit forced refresh)
+    const needsRiderProfile = Boolean(effectiveTarget === 'rider' || force);
+    if (authUid && needsRiderProfile) {
       const rpRes = await supabase.rpc('get_my_rider_profile');
+      if (myGen !== refreshGeneration) return;
       if (!rpRes.error && rpRes.data) {
         nextCache.myRiderAuthMeta = {
           auth_user_id: rpRes.data.auth_user_id,
@@ -2317,6 +2437,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         nextCache.myRiderProfile = rpRes.data.profile || null;
         if (nextCache.myRiderProfile?.status === 'approved') {
           const riderRes = await supabase.rpc('rider_get_dispatches');
+          if (myGen !== refreshGeneration) return;
           if (!riderRes.error && riderRes.data) {
             nextCache = applyRiderPayload(nextCache, riderRes.data);
           } else {
@@ -2328,19 +2449,21 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       }
     }
 
+    if (myGen !== refreshGeneration) return;
     remoteCache = nextCache;
     lastSyncedAt = Date.now();
     backendState = {
       mode: 'supabase',
       schemaReady: true,
       inventorySchemaReady: backendState.inventorySchemaReady,
-      googleOAuthEnabled: googleEnabled,
+      googleOAuthEnabled: backendState.googleOAuthEnabled,
       lastError: null,
       hydrating: false,
     };
     syncRealtimeSubscriptions();
     emitDataChange();
   } catch (err) {
+    if (myGen !== refreshGeneration) return;
     backendState = {
       mode: isSupabaseConfigured() ? 'error' : 'local_fallback',
       schemaReady: false,
@@ -2459,12 +2582,30 @@ let queuedRefreshPromise = null;
 let queuedRefreshResolve = null;
 let queuedRefreshReject = null;
 
-export function refreshSupabaseData({ authSession = undefined, force = false } = {}) {
+export function refreshSupabaseData({ authSession = undefined, force = false, targetPortal = null } = {}) {
+  const incomingUid = authSession === undefined ? undefined : (authSession?.user?.id || null);
+
   if (inFlightRefreshPromise) {
-    if (authSession !== undefined || force) {
+    const sameUid =
+      incomingUid === undefined || incomingUid === inFlightRefreshAuthUid;
+    const sameOrWeakerPortal =
+      !targetPortal ||
+      targetPortal === inFlightRefreshTargetPortal ||
+      (targetPortal === 'recipient' &&
+        (inFlightRefreshTargetPortal === 'admin' || inFlightRefreshTargetPortal === 'rider'));
+    if (!force && sameUid && sameOrWeakerPortal) {
+      return inFlightRefreshPromise;
+    }
+
+    if (authSession !== undefined || force || targetPortal) {
+      const mergedPortal =
+        targetPortal === 'admin' || targetPortal === 'rider'
+          ? targetPortal
+          : pendingRefreshArgs?.targetPortal || targetPortal || null;
       pendingRefreshArgs = {
         authSession: authSession !== undefined ? authSession : pendingRefreshArgs?.authSession,
         force: Boolean(force || pendingRefreshArgs?.force),
+        targetPortal: mergedPortal,
       };
       if (!queuedRefreshPromise) {
         queuedRefreshPromise = new Promise((resolve, reject) => {
@@ -2477,8 +2618,12 @@ export function refreshSupabaseData({ authSession = undefined, force = false } =
     return inFlightRefreshPromise;
   }
 
-  inFlightRefreshPromise = runRefreshSupabaseData({ authSession, force }).finally(() => {
+  inFlightRefreshAuthUid = incomingUid;
+  inFlightRefreshTargetPortal = targetPortal || null;
+  inFlightRefreshPromise = runRefreshSupabaseData({ authSession, force, targetPortal }).finally(() => {
     inFlightRefreshPromise = null;
+    inFlightRefreshAuthUid = undefined;
+    inFlightRefreshTargetPortal = null;
     if (pendingRefreshArgs) {
       const nextArgs = pendingRefreshArgs;
       const resolveNext = queuedRefreshResolve;

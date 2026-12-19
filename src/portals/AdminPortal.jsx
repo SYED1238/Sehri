@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Bike,
@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
-import { MobileBottomNav } from '../components/GlassUI';
+import { AuthLoadingCard, MobileBottomNav } from '../components/GlassUI';
 import {
   acceptMasterAdminInvitation,
   adjustInventoryItemQuantity,
@@ -58,6 +58,7 @@ import {
   getStayGroups,
   getUsers,
   inviteMasterAdmin,
+  isAdminDataReady,
   isInventorySchemaReady,
   isUsingLiveSupabase,
   manualRefreshData,
@@ -92,9 +93,11 @@ import {
   updateUser,
 } from '../services/dataService';
 import {
+  cancelPendingAuthResolution,
   clearOAuthError,
   getActiveAdminSession,
   getAdminPortalAuthUser,
+  retryAuthResolution,
   signInAdmin,
   signInAdminWithMagicLink,
   signInWithGoogleOAuth,
@@ -241,12 +244,22 @@ export function AdminPortal() {
     }
   }, [adminSession?.email, canViewDashboard, selectedDay, selectedCycleDate]);
 
+  const adminAccessFetchRef = useRef('');
+
   useEffect(() => {
     if (auth.oauthError) {
       showToast(auth.oauthError, { type: 'error' });
       clearOAuthError();
     }
   }, [auth.oauthError, showToast]);
+
+  useEffect(() => {
+    if (!adminAuthUser || !isUsingLiveSupabase() || auth.resolving) return;
+    if (accessState?.is_authenticated) return;
+    if (adminAccessFetchRef.current === adminAuthUser.authUserId) return;
+    adminAccessFetchRef.current = adminAuthUser.authUserId;
+    void refreshAdminAccessState().catch(() => {});
+  }, [adminAuthUser?.authUserId, auth.resolving, accessState?.is_authenticated]);
 
   const handleLogin = (email) => {
     const res = signInAdmin(email);
@@ -292,24 +305,13 @@ export function AdminPortal() {
 
   if (!adminSession && (auth.resolving || (isUsingLiveSupabase() && backend.mode === 'checking'))) {
     return (
-      <div className="mx-auto max-w-md py-12 sm:py-20">
-        <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
-            <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
-              Markaz Admin
-            </p>
-            <h2 className="font-display text-xl font-extrabold tracking-[-0.02em] text-[#191817]">
-              Verifying Coordinator Session...
-            </h2>
-            <p className="text-xs leading-relaxed text-[#5C544D]">
-              Checking your authorized Markaz role and module permissions.
-            </p>
-          </div>
-        </div>
-      </div>
+      <AuthLoadingCard
+        eyebrow="Markaz Admin"
+        title="Verifying Coordinator Session..."
+        subtitle="Checking your authorized Markaz role and module permissions."
+        onRetry={() => void retryAuthResolution()}
+        onCancel={cancelPendingAuthResolution}
+      />
     );
   }
 
@@ -356,6 +358,19 @@ export function AdminPortal() {
         onLogin={handleLogin}
         onGoogleLogin={() => signInWithGoogleOAuth('admin')}
         onMagicLinkLogin={signInAdminWithMagicLink}
+      />
+    );
+  }
+
+  if (isUsingLiveSupabase() && !isAdminDataReady()) {
+    return (
+      <AuthLoadingCard
+        eyebrow="Markaz Admin"
+        title="Loading Admin Dashboard..."
+        subtitle="Syncing hostels, students, and today's dispatch board."
+        onRetry={() => void manualRefreshData()}
+        onCancel={handleSignOut}
+        cancelLabel="Sign Out"
       />
     );
   }

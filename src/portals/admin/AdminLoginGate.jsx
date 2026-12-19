@@ -25,7 +25,6 @@ export function AdminLoginGate({
   const [otpBusy, setOtpBusy] = useState(false);
 
   const isLiveSupabase = Boolean(backend?.schemaReady);
-  const googleReady = Boolean(backend?.schemaReady && backend?.googleOAuthEnabled);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -108,7 +107,7 @@ export function AdminLoginGate({
               onClick={handleGoogleAdmin}
             />
 
-            {!googleReady ? (
+            {backend?.googleOAuthEnabled === false ? (
               <p className="text-center text-[11px] font-medium text-[#8B5A12]">
                 Enable Google provider in Supabase Dashboard or use Email Magic Link below.
               </p>

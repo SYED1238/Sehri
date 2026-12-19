@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { Megaphone, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Loader2, Megaphone, RefreshCw, X } from 'lucide-react';
 
 export function GoogleLogoIcon({ className = 'h-5 w-5 shrink-0' }) {
   return (
@@ -239,6 +239,80 @@ export function AnnouncementBanner({ notice, className = '' }) {
         <p className="mt-0.5 text-xs font-semibold leading-relaxed text-[#24211E] sm:text-sm">
           {text}
         </p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Auth / hydration loading card with delayed Retry & Back-to-Sign-In escape hatch
+ * so users on slow mobile links are never trapped on a spinner indefinitely.
+ */
+export function AuthLoadingCard({
+  eyebrow = 'Markaz Sehri',
+  title = 'Completing Google Sign-In...',
+  subtitle = 'Verifying your account and hostel registration.',
+  onRetry,
+  onCancel,
+  cancelLabel = 'Back to Sign-In',
+  slowAfterMs = 5000,
+}) {
+  const [slow, setSlow] = useState(false);
+
+  const hasActions = Boolean(onRetry || onCancel);
+
+  useEffect(() => {
+    setSlow(false);
+    if (!hasActions) return undefined;
+    const timer = window.setTimeout(() => setSlow(true), slowAfterMs);
+    return () => window.clearTimeout(timer);
+  }, [title, slowAfterMs, hasActions]);
+
+  return (
+    <div className="mx-auto max-w-md py-12 sm:py-20">
+      <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
+          <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
+            {eyebrow}
+          </p>
+          <h2 className="font-display text-xl font-extrabold tracking-[-0.02em] text-[#191817]">
+            {title}
+          </h2>
+          {subtitle ? (
+            <p className="text-xs leading-relaxed text-[#5C544D]">{subtitle}</p>
+          ) : null}
+        </div>
+        {slow && (onRetry || onCancel) ? (
+          <div className="space-y-3 border-t border-[#DFD5C5] pt-4">
+            <p className="text-[11.5px] font-medium text-[#8B5A12]">
+              Taking longer than usual — your connection looks slow.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {onRetry ? (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="fb-btn-coral inline-flex min-h-[40px] items-center gap-1.5 px-4 py-2 text-xs"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
+              ) : null}
+              {onCancel ? (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="fb-btn-cream min-h-[40px] px-4 py-2 text-xs"
+                >
+                  {cancelLabel}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );

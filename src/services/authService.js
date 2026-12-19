@@ -25,6 +25,10 @@ let initialAuthHandled = false;
 let lastHandledAuthUid = null;
 let liveSupabaseUser = null;
 let authResolveSafetyTimer = null;
+let inFlightAuthPromise = null;
+let inFlightAuthUid = undefined;
+let inFlightTargetPortal = '';
+let authEventSeq = 0;
 
 function isTwaContext() {
   if (typeof window === 'undefined') return false;
@@ -329,12 +333,79 @@ function writeLocalAuth(nextState) {
   return nextState;
 }
 
-async function handleSupabaseSessionUpdate(event, session) {
+function clearAuthResolveSafetyTimer() {
+  if (authResolveSafetyTimer) {
+    clearTimeout(authResolveSafetyTimer);
+    authResolveSafetyTimer = null;
+  }
+}
+
+function forceReleaseAuthResolution({ setTimeoutError = false } = {}) {
+  clearAuthResolveSafetyTimer();
+  const wasCallback = oauthCallbackPending;
+  const wasUnresolved = oauthCallbackPending || !initialAuthResolved;
+  oauthCallbackPending = false;
+  initialAuthResolved = true;
+  if (setTimeoutError && wasCallback && !liveSupabaseUser) {
+    const auth = readLocalAuth();
+    if (!auth.oauthError) {
+      writeLocalAuth({
+        ...auth,
+        oauthError: 'Google Sign-In took too long. Please check your connection and try again.',
+      });
+      return;
+    }
+  }
+  if (wasUnresolved) {
+    notifyAuthListeners();
+  }
+}
+
+function armAuthResolveSafetyTimer(timeoutMs = 12_000) {
+  if (typeof window === 'undefined') return;
+  clearAuthResolveSafetyTimer();
+  authResolveSafetyTimer = window.setTimeout(() => {
+    authResolveSafetyTimer = null;
+    if (!oauthCallbackPending && initialAuthResolved) return;
+    if (inFlightAuthPromise || !supabase) {
+      forceReleaseAuthResolution({ setTimeoutError: true });
+      return;
+    }
+    let settled = false;
+    const hardStop = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      forceReleaseAuthResolution({ setTimeoutError: true });
+    }, 2500);
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(hardStop);
+        const session = data?.session || null;
+        if (session) {
+          void handleSupabaseSessionUpdate('INITIAL_SESSION', session);
+        } else {
+          forceReleaseAuthResolution({ setTimeoutError: oauthCallbackPending });
+        }
+      })
+      .catch(() => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(hardStop);
+        forceReleaseAuthResolution({ setTimeoutError: true });
+      });
+  }, timeoutMs);
+}
+
+async function handleSupabaseSessionUpdate(event, session, { force = false } = {}) {
   const nextUid = session?.user?.id || null;
   const pendingTargetPortal = peekOAuthTargetPortal();
 
   // Initial duplicate event, token refreshes, and focus-triggered SIGNED_IN for the already-hydrated user do not need DB re-hydration
   if (
+    !force &&
     !pendingTargetPortal &&
     (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
     initialAuthHandled &&
@@ -344,7 +415,19 @@ async function handleSupabaseSessionUpdate(event, session) {
     return;
   }
 
+  // Coalesce concurrent duplicate events (e.g. SIGNED_IN + INITIAL_SESSION + pageshow) for the same user
   if (
+    !force &&
+    inFlightAuthPromise &&
+    nextUid === inFlightAuthUid &&
+    (!pendingTargetPortal || pendingTargetPortal === inFlightTargetPortal)
+  ) {
+    liveSupabaseUser = session?.user || null;
+    return inFlightAuthPromise;
+  }
+
+  if (
+    !force &&
     event === 'SIGNED_OUT' &&
     initialAuthHandled &&
     lastHandledAuthUid === null &&
@@ -354,154 +437,194 @@ async function handleSupabaseSessionUpdate(event, session) {
     return;
   }
 
+  const seq = ++authEventSeq;
+  const wasOAuthCallbackPending = oauthCallbackPending;
+  const targetHint = pendingTargetPortal || inferPortalFromPath();
   initialAuthHandled = true;
   liveSupabaseUser = session?.user || null;
+  inFlightAuthUid = nextUid;
+  inFlightTargetPortal = pendingTargetPortal;
 
   // Check if URL returned an OAuth error from Google/Supabase
+  let hadUrlError = false;
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
     const errDesc = params.get('error_description') || params.get('error');
     if (errDesc) {
+      hadUrlError = true;
       const auth = readLocalAuth();
       writeLocalAuth({ ...auth, oauthError: sanitizeOAuthErrorMessage(errDesc) });
       cleanOAuthQueryParams();
     }
   }
 
-  try {
-    await refreshSupabaseData({ authSession: session || null });
-    lastHandledAuthUid = nextUid;
+  const run = (async () => {
+    try {
+      await refreshSupabaseData({
+        authSession: session || null,
+        force,
+        targetPortal: targetHint,
+      });
+      if (seq !== authEventSeq) return;
+      lastHandledAuthUid = nextUid;
 
-    if (!session?.user) {
-      clearDataServiceCaches();
-      consumeOAuthTargetPortal();
-      cleanOAuthQueryParams();
-      if (isUsingLiveSupabase()) {
-        const auth = readLocalAuth();
-        if (
-          auth.activePortal ||
-          auth.recipientSession?.provider === 'google_supabase' ||
-          auth.adminSession?.viaSupabase
-        ) {
+      if (!session?.user) {
+        clearDataServiceCaches();
+        consumeOAuthTargetPortal();
+        cleanOAuthQueryParams();
+        const pkceSilentFailure = wasOAuthCallbackPending && !hadUrlError;
+        if (isUsingLiveSupabase()) {
+          const auth = readLocalAuth();
+          if (
+            pkceSilentFailure ||
+            auth.activePortal ||
+            auth.recipientSession?.provider === 'google_supabase' ||
+            auth.adminSession?.viaSupabase
+          ) {
+            oauthCallbackPending = false;
+            initialAuthResolved = true;
+            writeLocalAuth({
+              ...auth,
+              activePortal: null,
+              activePortalUid: null,
+              oauthError: pkceSilentFailure
+                ? 'Google Sign-In could not be completed. Please try again.'
+                : auth.oauthError,
+              recipientSession:
+                auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
+              adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
+            });
+            return;
+          }
+        } else if (pkceSilentFailure) {
+          const auth = readLocalAuth();
           oauthCallbackPending = false;
           initialAuthResolved = true;
           writeLocalAuth({
             ...auth,
-            activePortal: null,
-            activePortalUid: null,
-            recipientSession:
-              auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
-            adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
+            oauthError: 'Google Sign-In could not be completed. Please try again.',
           });
           return;
         }
+        oauthCallbackPending = false;
+        initialAuthResolved = true;
+        notifyAuthListeners();
+        return;
       }
-      oauthCallbackPending = false;
-      initialAuthResolved = true;
-      notifyAuthListeners();
-      return;
-    }
 
-    const explicitTarget = consumeOAuthTargetPortal();
-    const currentAuth = readLocalAuth();
-    const existingPortalForUid =
-      isValidPortal(currentAuth.activePortal) &&
-      (!currentAuth.activePortalUid || currentAuth.activePortalUid === session.user.id)
-        ? currentAuth.activePortal
-        : '';
-    const targetPortal =
-      explicitTarget ||
-      existingPortalForUid ||
-      resolveEffectiveActivePortal(currentAuth, session.user) ||
-      inferPortalFromPath();
-    cleanOAuthQueryParams();
+      const explicitTarget = consumeOAuthTargetPortal();
+      const currentAuth = readLocalAuth();
+      const existingPortalForUid =
+        isValidPortal(currentAuth.activePortal) &&
+        (!currentAuth.activePortalUid || currentAuth.activePortalUid === session.user.id)
+          ? currentAuth.activePortal
+          : '';
+      const targetPortal =
+        explicitTarget ||
+        existingPortalForUid ||
+        resolveEffectiveActivePortal(currentAuth, session.user) ||
+        inferPortalFromPath();
+      cleanOAuthQueryParams();
 
-    const userEmail = String(session.user.email || '').trim().toLowerCase();
-    const fullName =
-      session.user.user_metadata?.full_name ||
-      session.user.user_metadata?.name ||
-      userEmail.split('@')[0];
+      const userEmail = String(session.user.email || '').trim().toLowerCase();
+      const fullName =
+        session.user.user_metadata?.full_name ||
+        session.user.user_metadata?.name ||
+        userEmail.split('@')[0];
 
-    if (targetPortal === 'admin') {
-      const accessState = getAdminAccessState();
-      const latestAuth = readLocalAuth();
-      oauthCallbackPending = false;
-      initialAuthResolved = true;
+      if (targetPortal === 'admin') {
+        const accessState = getAdminAccessState();
+        const latestAuth = readLocalAuth();
+        oauthCallbackPending = false;
+        initialAuthResolved = true;
 
-      if (isAdminVerifiedInSupabase() && accessState?.is_admin) {
+        if (isAdminVerifiedInSupabase() && accessState?.is_admin) {
+          writeLocalAuth({
+            ...latestAuth,
+            activePortal: 'admin',
+            activePortalUid: session.user.id,
+            oauthError: null,
+            recipientSession: null,
+            adminSession: {
+              email: userEmail,
+              signedInAt: new Date().toISOString(),
+              viaSupabase: true,
+            },
+          });
+        } else {
+          // Keep the verified Google session locked to /admin so invited Master Admins
+          // can verify & accept their invitation, and applicants can submit or track
+          // their normal Admin registration request (pending / rejected / revoked).
+          // No elevated permissions exist unless verified by PostgreSQL.
+          writeLocalAuth({
+            ...latestAuth,
+            activePortal: 'admin',
+            activePortalUid: session.user.id,
+            oauthError: null,
+            recipientSession: null,
+            adminSession: null,
+          });
+        }
+        return;
+      }
+
+      if (targetPortal === 'rider') {
+        const latestAuth = readLocalAuth();
+        oauthCallbackPending = false;
+        initialAuthResolved = true;
         writeLocalAuth({
           ...latestAuth,
-          activePortal: 'admin',
-          activePortalUid: session.user.id,
-          oauthError: null,
-          recipientSession: null,
-          adminSession: {
-            email: userEmail,
-            signedInAt: new Date().toISOString(),
-            viaSupabase: true,
-          },
-        });
-      } else {
-        // Keep the verified Google session locked to /admin so invited Master Admins
-        // can verify & accept their invitation, and applicants can submit or track
-        // their normal Admin registration request (pending / rejected / revoked).
-        // No elevated permissions exist unless verified by PostgreSQL.
-        writeLocalAuth({
-          ...latestAuth,
-          activePortal: 'admin',
+          activePortal: 'rider',
           activePortalUid: session.user.id,
           oauthError: null,
           recipientSession: null,
           adminSession: null,
         });
+        return;
       }
-      return;
-    }
 
-    if (targetPortal === 'rider') {
-      const latestAuth = readLocalAuth();
+      const auth = readLocalAuth();
       oauthCallbackPending = false;
       initialAuthResolved = true;
       writeLocalAuth({
-        ...latestAuth,
-        activePortal: 'rider',
+        ...auth,
+        activePortal: 'recipient',
         activePortalUid: session.user.id,
         oauthError: null,
-        recipientSession: null,
         adminSession: null,
+        recipientSession: {
+          email: userEmail,
+          name: fullName,
+          avatarUrl: session.user.user_metadata?.avatar_url || null,
+          provider: 'google_supabase',
+          authUserId: session.user.id,
+          signedInAt: new Date().toISOString(),
+        },
       });
-      return;
+    } catch {
+      if (seq === authEventSeq) {
+        lastHandledAuthUid = null;
+      }
+    } finally {
+      if (seq === authEventSeq) {
+        clearAuthResolveSafetyTimer();
+        if (oauthCallbackPending || !initialAuthResolved) {
+          oauthCallbackPending = false;
+          initialAuthResolved = true;
+          notifyAuthListeners();
+        }
+      }
     }
+  })();
 
-    const auth = readLocalAuth();
-    oauthCallbackPending = false;
-    initialAuthResolved = true;
-    writeLocalAuth({
-      ...auth,
-      activePortal: 'recipient',
-      activePortalUid: session.user.id,
-      oauthError: null,
-      adminSession: null,
-      recipientSession: {
-        email: userEmail,
-        name: fullName,
-        avatarUrl: session.user.user_metadata?.avatar_url || null,
-        provider: 'google_supabase',
-        authUserId: session.user.id,
-        signedInAt: new Date().toISOString(),
-      },
-    });
-  } catch {
-    lastHandledAuthUid = null;
+  inFlightAuthPromise = run;
+  try {
+    await run;
   } finally {
-    if (authResolveSafetyTimer) {
-      clearTimeout(authResolveSafetyTimer);
-      authResolveSafetyTimer = null;
-    }
-    if (oauthCallbackPending || !initialAuthResolved) {
-      oauthCallbackPending = false;
-      initialAuthResolved = true;
-      notifyAuthListeners();
+    if (inFlightAuthPromise === run) {
+      inFlightAuthPromise = null;
+      inFlightAuthUid = undefined;
+      inFlightTargetPortal = '';
     }
   }
 }
@@ -519,33 +642,79 @@ export function initSupabaseAuth() {
 
   // Never let the OAuth resolving spinner hang indefinitely on slow/stalled TWA handoffs
   if (oauthCallbackPending || !initialAuthResolved) {
-    authResolveSafetyTimer = window.setTimeout(() => {
-      authResolveSafetyTimer = null;
-      if (!oauthCallbackPending && initialAuthResolved) return;
-      void supabase.auth
-        .getSession()
-        .then(({ data }) => handleSupabaseSessionUpdate('INITIAL_SESSION', data?.session || null))
-        .catch(() => {
-          oauthCallbackPending = false;
-          initialAuthResolved = true;
-          notifyAuthListeners();
-        });
-    }, 10000);
+    armAuthResolveSafetyTimer(12_000);
   }
 
   // Recover cleanly if Chrome Custom Tabs / Android TWA restores a frozen page via bfcache
   window.addEventListener('pageshow', (event) => {
     if (event.persisted || hasOAuthCallbackInUrl()) {
+      if (hasOAuthCallbackInUrl()) {
+        oauthCallbackPending = true;
+        armAuthResolveSafetyTimer(12_000);
+        notifyAuthListeners();
+      }
       void supabase.auth
         .getSession()
         .then(({ data }) => {
           const nextUid = data?.session?.user?.id || null;
+          if (inFlightAuthPromise && nextUid === inFlightAuthUid) {
+            return;
+          }
           if (hasOAuthCallbackInUrl() || nextUid !== lastHandledAuthUid) {
             void handleSupabaseSessionUpdate('SIGNED_IN', data?.session || null);
           }
         })
         .catch(() => {});
     }
+  });
+}
+
+export async function retryAuthResolution() {
+  if (!supabase || typeof window === 'undefined') {
+    await refreshSupabaseData({ force: true });
+    return;
+  }
+  oauthCallbackPending = hasOAuthCallbackInUrl();
+  initialAuthResolved = false;
+  armAuthResolveSafetyTimer(12_000);
+  notifyAuthListeners();
+  try {
+    const sessionPromise = supabase.auth.getSession().then((r) => r?.data?.session || null);
+    const timeoutPromise = new Promise((_, reject) => {
+      window.setTimeout(() => reject(new Error('Session check timed out')), 8000);
+    });
+    const session = await Promise.race([sessionPromise, timeoutPromise]);
+    await handleSupabaseSessionUpdate('INITIAL_SESSION', session, { force: true });
+  } catch {
+    forceReleaseAuthResolution({ setTimeoutError: true });
+  }
+}
+
+export function cancelPendingAuthResolution() {
+  ++authEventSeq;
+  inFlightAuthPromise = null;
+  inFlightAuthUid = undefined;
+  inFlightTargetPortal = '';
+  clearAuthResolveSafetyTimer();
+  clearStoredOAuthTarget();
+  cleanOAuthQueryParams();
+  oauthCallbackPending = false;
+  initialAuthResolved = true;
+  const auth = readLocalAuth();
+  if (!isUsingLiveSupabase() && !liveSupabaseUser) {
+    writeLocalAuth({
+      ...auth,
+      activePortal: null,
+      activePortalUid: null,
+      recipientSession: null,
+      adminSession: null,
+      oauthError: null,
+    });
+    return;
+  }
+  writeLocalAuth({
+    ...auth,
+    oauthError: null,
   });
 }
 
@@ -592,6 +761,7 @@ export function getAuthState() {
       ...auth,
       activePortal,
       resolving,
+      oauthCallbackPending: supabaseConfigured && oauthCallbackPending,
       // Strictly isolate Student/Recipient session from Admin and Rider sessions
       recipientSession:
         activePortal === 'recipient'
@@ -613,6 +783,7 @@ export function getAuthState() {
     ...auth,
     activePortal,
     resolving,
+    oauthCallbackPending: supabaseConfigured && oauthCallbackPending,
     recipientSession: activePortal === 'recipient' ? auth.recipientSession : null,
     adminSession: activePortal === 'admin' ? auth.adminSession : null,
   };

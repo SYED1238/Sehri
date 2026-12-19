@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
-import { AnnouncementBanner, GlassModal, StatusBadge } from '../components/GlassUI';
+import { AnnouncementBanner, AuthLoadingCard, GlassModal, StatusBadge } from '../components/GlassUI';
 import { AnimatedGoogleButton } from '../components/AnimatedGoogleButton';
 import {
   claimDispatch,
@@ -41,8 +41,10 @@ import {
   submitRiderRegistration,
 } from '../services/dataService';
 import {
+  cancelPendingAuthResolution,
   clearOAuthError,
   getActiveRiderAuthUser,
+  retryAuthResolution,
   signInWithGoogleOAuth,
   signOutRider,
 } from '../services/authService';
@@ -772,21 +774,13 @@ export function RiderPortal() {
   // 0. Loading session / profile state
   if (auth.resolving || (isUsingLiveSupabase() && backend.mode === 'checking')) {
     return (
-      <div className="mx-auto max-w-md py-12 sm:py-20">
-        <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
-            <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
-              Volunteer Rider
-            </p>
-            <h2 className="font-display text-xl font-extrabold text-[#191817]">
-              Verifying Google Session...
-            </h2>
-          </div>
-        </div>
-      </div>
+      <AuthLoadingCard
+        eyebrow="Volunteer Rider"
+        title="Verifying Google Session..."
+        subtitle="Checking your volunteer rider account status."
+        onRetry={() => void retryAuthResolution()}
+        onCancel={cancelPendingAuthResolution}
+      />
     );
   }
 

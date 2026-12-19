@@ -49,8 +49,10 @@ import {
   setUserDaysAvailability,
 } from '../services/dataService';
 import {
+  cancelPendingAuthResolution,
   clearOAuthError,
   deleteMyAccount,
+  retryAuthResolution,
   signInWithGoogle,
   signInWithGoogleOAuth,
   signOutRecipient,
@@ -69,6 +71,7 @@ import {
 } from '../utils/studentUtils';
 import {
   AnnouncementBanner,
+  AuthLoadingCard,
   MobileBottomNav,
   StatusBadge,
 } from '../components/GlassUI';
@@ -189,8 +192,8 @@ export function RecipientPortal() {
   }, [userRecord?.id, userRecord?.status, assignedHostel?.id, normalizedDispatchStatus]);
 
   const handlePrimaryGoogleClick = async () => {
-    // If live Supabase schema AND Google provider are both ready, redirect directly to Google OAuth!
-    if (backend.schemaReady && backend.googleOAuthEnabled) {
+    // If live Supabase schema is ready and Google provider isn't explicitly disabled, redirect directly to Google OAuth
+    if (backend.schemaReady && backend.googleOAuthEnabled !== false) {
       setOauthStarting(true);
       const res = await signInWithGoogleOAuth('recipient');
       if (!res.ok) {
@@ -446,24 +449,19 @@ export function RecipientPortal() {
 
   if (waitingForAccountHydration) {
     return (
-      <div className="mx-auto max-w-md py-12 sm:py-20">
-        <div className="glass-card-strong rounded-[32px] p-8 text-center space-y-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7]">
-            <Loader2 className="h-6 w-6 animate-spin text-[#E66B50]" />
-          </div>
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
-              Markaz Sehri
-            </p>
-            <h2 className="font-display text-xl font-extrabold tracking-[-0.02em] text-[#191817]">
-              {recipientSession ? 'Loading your Sehri status...' : 'Completing Google Sign-In...'}
-            </h2>
-            <p className="text-xs leading-relaxed text-[#5C544D]">
-              Verifying your account and hostel registration.
-            </p>
-          </div>
-        </div>
-      </div>
+      <AuthLoadingCard
+        eyebrow="Markaz Sehri"
+        title={
+          recipientSession
+            ? 'Loading your Sehri status...'
+            : auth.oauthCallbackPending
+              ? 'Completing Google Sign-In...'
+              : 'Restoring your session...'
+        }
+        subtitle="Verifying your account and hostel registration."
+        onRetry={() => void retryAuthResolution()}
+        onCancel={cancelPendingAuthResolution}
+      />
     );
   }
 
