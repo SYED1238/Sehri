@@ -79,6 +79,20 @@ export function AdminPortal() {
   const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
   const [adminsModalOpen, setAdminsModalOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setClockTick(Date.now());
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedDay(Number(settings.current_ramadan_day) || 14);
@@ -170,7 +184,7 @@ export function AdminPortal() {
     );
   }
 
-  const summary = getKitchenSummaryForDay(selectedDay);
+  const summary = getKitchenSummaryForDay(selectedDay, new Date(clockTick));
   const pendingUsers = getUsers({ status: 'pending' }).filter((u) => Boolean(u.hostel_id));
   const pendingHostels = getHostels({ status: 'pending' });
   const allDeletionRequests = getDeletionRequests();

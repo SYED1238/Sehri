@@ -52,6 +52,7 @@ import {
 import {
   formatTime12h,
   formatTimestampTime,
+  getDeliveryWindowStatus,
   getGregorianDateForRamadanDay,
 } from '../utils/dateUtils';
 import {
@@ -107,6 +108,20 @@ export function RecipientPortal() {
   const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
   const [activeTab, setActiveTab] = useState('calendar');
+  const [clockTick, setClockTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setClockTick(Date.now());
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
 
   useEffect(() => {
     if (auth.oauthError) {
@@ -125,9 +140,15 @@ export function RecipientPortal() {
 
   const currentDay = Number(settings.current_ramadan_day) || 14;
   const todayDate = getGregorianDateForRamadanDay(settings.ramadan_start_date, currentDay);
+  const nowDate = new Date(clockTick);
   const todayDispatch = assignedHostel
-    ? getDispatchForHostelDay(currentDay, assignedHostel.id)
+    ? getDispatchForHostelDay(currentDay, assignedHostel.id, nowDate)
     : null;
+  const deliveryWindow = getDeliveryWindowStatus(
+    settings.delivery_start_time || '03:30',
+    settings.dispatch_reset_time || '06:00',
+    nowDate
+  );
 
   const handlePrimaryGoogleClick = async () => {
     // If live Supabase schema AND Google provider are both ready, redirect directly to Google OAuth!
@@ -377,8 +398,8 @@ export function RecipientPortal() {
 
             <p className="max-w-[560px] text-[15.5px] leading-[1.68] text-[#5C544D] sm:text-[17px]">
               Sign in with Google to register your hostel or room, manage your 30-day Ramadan
-              availability before {formatTime12h(settings.daily_cutoff_time)}, and track when
-              Markaz riders depart with your hostel&apos;s meals.
+              availability before {formatTime12h(settings.daily_cutoff_time)}, and track deliveries
+              starting at {formatTime12h(settings.delivery_start_time || '03:30')}.
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 pt-2">
@@ -432,8 +453,8 @@ export function RecipientPortal() {
               },
               {
                 icon: Truck,
-                title: 'Live Dispatch Sync',
-                subtitle: 'Instant rider ready alerts',
+                title: `${formatTime12h(settings.delivery_start_time || '03:30')} Delivery`,
+                subtitle: `Status renews ${formatTime12h(settings.dispatch_reset_time || '06:00')} IST`,
                 highlight: false,
               },
             ].map((item) => {
@@ -993,9 +1014,19 @@ export function RecipientPortal() {
               </p>
               {todayDispatch?.marked_ready_at && dispatchStatus !== 'preparing' ? (
                 <p className="text-[11px] font-medium text-[#FAF7F1]/80">
-                  Dispatched at {formatTimestampTime(todayDispatch.marked_ready_at)}
+                  {dispatchStatus === 'completed'
+                    ? `Dispatched ${formatTimestampTime(todayDispatch.marked_ready_at)} • Renews ${deliveryWindow.resetLabel} IST`
+                    : `Dispatched at ${formatTimestampTime(todayDispatch.marked_ready_at)} • Renews ${deliveryWindow.resetLabel} IST`}
                 </p>
-              ) : null}
+              ) : (
+                <p className="text-[11px] font-medium text-[#FAF7F1]/75">
+                  {todayDispatch?.renewedFrom
+                    ? `Status renewed at ${deliveryWindow.resetLabel} IST • Next delivery ${deliveryWindow.startLabel}`
+                    : deliveryWindow.active
+                      ? `Delivery window active (started ${deliveryWindow.startLabel}) • Renews ${deliveryWindow.resetLabel} IST`
+                      : `Delivery starts ${deliveryWindow.startLabel} • Renews ${deliveryWindow.resetLabel} IST`}
+                </p>
+              )}
             </div>
             <span
               className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${

@@ -10,7 +10,9 @@ import {
   RotateCcw,
   Save,
   Smartphone,
+  Truck,
 } from 'lucide-react';
+import { formatTime12h } from '../../utils/dateUtils';
 import { AdminEmailsManager } from './AdminEmailsManager';
 
 const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
@@ -29,6 +31,12 @@ export function AdminSettingsTab({
   const [startDate, setStartDate] = useState(settings.ramadan_start_date || '2026-12-04');
   const [currentDay, setCurrentDay] = useState(settings.current_ramadan_day || 14);
   const [cutoffTime, setCutoffTime] = useState(settings.daily_cutoff_time || '21:00');
+  const [deliveryStartTime, setDeliveryStartTime] = useState(
+    settings.delivery_start_time || '03:30'
+  );
+  const [dispatchResetTime, setDispatchResetTime] = useState(
+    settings.dispatch_reset_time || '06:00'
+  );
   const [bufferPct, setBufferPct] = useState(settings.buffer_percentage ?? 5);
   const [announcement, setAnnouncement] = useState(settings.announcement || '');
   const [enableAndroidGate, setEnableAndroidGate] = useState(
@@ -44,6 +52,12 @@ export function AdminSettingsTab({
     if (!dirtyFields.startDate) setStartDate(settings.ramadan_start_date || '2026-12-04');
     if (!dirtyFields.currentDay) setCurrentDay(settings.current_ramadan_day || 14);
     if (!dirtyFields.cutoffTime) setCutoffTime(settings.daily_cutoff_time || '21:00');
+    if (!dirtyFields.deliveryStartTime) {
+      setDeliveryStartTime(settings.delivery_start_time || '03:30');
+    }
+    if (!dirtyFields.dispatchResetTime) {
+      setDispatchResetTime(settings.dispatch_reset_time || '06:00');
+    }
     if (!dirtyFields.bufferPct) setBufferPct(settings.buffer_percentage ?? 5);
     if (!dirtyFields.announcement) setAnnouncement(settings.announcement || '');
     if (!dirtyFields.enableAndroidGate) {
@@ -59,6 +73,8 @@ export function AdminSettingsTab({
     settings.ramadan_start_date,
     settings.current_ramadan_day,
     settings.daily_cutoff_time,
+    settings.delivery_start_time,
+    settings.dispatch_reset_time,
     settings.buffer_percentage,
     settings.announcement,
     settings.enable_android_browser_gate,
@@ -91,6 +107,8 @@ export function AdminSettingsTab({
       ramadan_start_date: startDate,
       current_ramadan_day: Number(currentDay),
       daily_cutoff_time: cutoffTime,
+      delivery_start_time: deliveryStartTime,
+      dispatch_reset_time: dispatchResetTime,
       buffer_percentage: Math.min(100, Math.max(0, Number(bufferPct) || 0)),
       announcement: announcement.trim(),
       enable_android_browser_gate: Boolean(enableAndroidGate),
@@ -193,6 +211,57 @@ export function AdminSettingsTab({
               required
             />
           </div>
+
+          <div>
+            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#24211E]">
+              <Truck className="h-3.5 w-3.5 text-[#E66B50]" />
+              <span>Delivery Start Time</span>
+            </label>
+            <input
+              type="time"
+              value={deliveryStartTime}
+              onChange={(e) => {
+                markDirty('deliveryStartTime');
+                setDeliveryStartTime(e.target.value);
+              }}
+              className="fb-input font-bold"
+              required
+            />
+            <p className="mt-1 text-[10.5px] text-[#5C544D]">
+              Shown across Recipient, Rider &amp; Admin portals.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-[#24211E]">
+              <RotateCcw className="h-3.5 w-3.5 text-[#17593A]" />
+              <span>Delivered Status Renewal Time</span>
+            </label>
+            <input
+              type="time"
+              value={dispatchResetTime}
+              onChange={(e) => {
+                markDirty('dispatchResetTime');
+                setDispatchResetTime(e.target.value);
+              }}
+              className="fb-input font-bold"
+              required
+            />
+            <p className="mt-1 text-[10.5px] text-[#5C544D]">
+              Auto-resets Delivered/Ready back to Preparing daily (IST).
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] px-3.5 py-2.5 text-[11px] font-semibold text-[#5C544D]">
+          <Clock className="h-3.5 w-3.5 shrink-0 text-[#E66B50]" />
+          <span>
+            Daily cycle: <strong className="text-[#191817]">Cutoff {formatTime12h(cutoffTime)}</strong>
+            {' → '}
+            <strong className="text-[#191817]">Delivery {formatTime12h(deliveryStartTime)}</strong>
+            {' → '}
+            <strong className="text-[#17593A]">Renews {formatTime12h(dispatchResetTime)} IST</strong>
+          </span>
         </div>
 
         <div className="rounded-[22px] border border-[#DFD5C5] bg-[#EDE5D8] p-4 space-y-2">

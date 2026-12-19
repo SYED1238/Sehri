@@ -41,7 +41,12 @@ import {
   optimizeHostelStopOrder,
 } from '../services/mapsService';
 import { parseHostelMeta } from '../utils/hostelUtils';
-import { formatTimestampTime, getGregorianDateForRamadanDay } from '../utils/dateUtils';
+import {
+  formatTime12h,
+  formatTimestampTime,
+  getDeliveryWindowStatus,
+  getGregorianDateForRamadanDay,
+} from '../utils/dateUtils';
 
 let sharedAudioCtx = null;
 
@@ -80,8 +85,23 @@ function getLocalChecksKey(ramadanDay) {
   return `markaz_rider_local_checks_v1_${ramadanDay}`;
 }
 
-function readLocalChecks(ramadanDay) {
+function getLocalChecksCycleKey(ramadanDay) {
+  return `markaz_rider_local_checks_cycle_v1_${ramadanDay}`;
+}
+
+function readLocalChecks(ramadanDay, lastRenewalMs) {
   try {
+    if (lastRenewalMs) {
+      const savedCycle = Number(window.localStorage.getItem(getLocalChecksCycleKey(ramadanDay)) || 0);
+      if (savedCycle && savedCycle !== lastRenewalMs) {
+        window.localStorage.removeItem(getLocalChecksKey(ramadanDay));
+        window.localStorage.setItem(getLocalChecksCycleKey(ramadanDay), String(lastRenewalMs));
+        return [];
+      }
+      if (!savedCycle) {
+        window.localStorage.setItem(getLocalChecksCycleKey(ramadanDay), String(lastRenewalMs));
+      }
+    }
     const raw = window.localStorage.getItem(getLocalChecksKey(ramadanDay));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
@@ -293,22 +313,36 @@ export function RiderPortal() {
   const { settings } = useMarkazState();
   const { showToast } = useToast();
 
+  const [clockTick, setClockTick] = useState(() => Date.now());
   const unlocked = isRiderUnlocked();
-  const riderData = unlocked ? getReadyDispatchesForRider() : null;
+  const riderData = unlocked ? getReadyDispatchesForRider(new Date(clockTick)) : null;
+
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      setClockTick(Date.now());
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [riderOrigin, setRiderOrigin] = useState(null);
   const [locatingGps, setLocatingGps] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [checkedIds, setCheckedIds] = useState(() =>
-    riderData ? readLocalChecks(riderData.currentRamadanDay) : []
+    riderData ? readLocalChecks(riderData.currentRamadanDay, riderData.lastRenewalMs) : []
   );
   const prevReadyCountRef = useRef(null);
 
   useEffect(() => {
     if (!unlocked || !riderData) return;
-    setCheckedIds(readLocalChecks(riderData.currentRamadanDay));
-  }, [unlocked, riderData?.currentRamadanDay]);
+    setCheckedIds(readLocalChecks(riderData.currentRamadanDay, riderData.lastRenewalMs));
+  }, [unlocked, riderData?.currentRamadanDay, riderData?.lastRenewalMs]);
 
   useEffect(() => {
     if (!unlocked || !riderData) {
@@ -404,6 +438,11 @@ export function RiderPortal() {
     riderData.ramadanStartDate,
     riderData.currentRamadanDay
   );
+  const deliveryWindow = getDeliveryWindowStatus(
+    riderData.deliveryStartTime || settings?.delivery_start_time || '03:30',
+    riderData.dispatchResetTime || settings?.dispatch_reset_time || '06:00',
+    new Date(clockTick)
+  );
 
   const orderedItems = optimizeHostelStopOrder(riderData.readyItems, riderOrigin);
   const fullRouteUrl = getGoogleMapsMultiStopUrl(
@@ -435,6 +474,9 @@ export function RiderPortal() {
               </div>
               <p className="text-xs text-[#FAF7F1]/70">
                 Ramadan Day {riderData.currentRamadanDay} • {dateInfo.fullLabel}
+              </p>
+              <p className="mt-0.5 text-[11px] font-semibold text-[#F3B34F]/95">
+                {deliveryWindow.label} • Status renews {formatTime12h(riderData.dispatchResetTime || settings?.dispatch_reset_time || '06:00')} IST
               </p>
             </div>
           </div>
@@ -524,6 +566,16 @@ export function RiderPortal() {
             <p className="text-sm leading-relaxed text-[#5C544D]">
               Waiting for Markaz Kitchen — Hostels will appear here as soon as Admin marks Sehri
               ready.
+            </p>
+            <p className="text-xs font-semibold text-[#5C544D]">
+              Delivery starts{' '}
+              <strong className="text-[#191817]">
+                {formatTime12h(riderData.deliveryStartTime || settings?.delivery_start_time || '03:30')}
+              </strong>{' '}
+              • Delivered status auto-renews at{' '}
+              <strong className="text-[#17593A]">
+                {formatTime12h(riderData.dispatchResetTime || settings?.dispatch_reset_time || '06:00')} IST
+              </strong>
             </p>
           </div>
 

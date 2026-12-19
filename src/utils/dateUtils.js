@@ -158,3 +158,136 @@ export function isWeekendForRamadanDay(ramadanStartDate, ramadanDay) {
   const dow = target.getUTCDay(); // 0 = Sun, 5 = Fri, 6 = Sat
   return dow === 5 || dow === 6 || dow === 0;
 }
+
+const IST_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function parseValidHHMM(hhmm, fallback) {
+  const raw = String(hhmm || '').trim();
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
+  if (match) return `${match[1]}:${match[2]}`;
+  return fallback;
+}
+
+function getIstDateString(date = new Date()) {
+  try {
+    return IST_DATE_FMT.format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function getIstHHMMTimestampMs(istDateStr, hhmm) {
+  return Date.parse(`${istDateStr}T${hhmm}:00+05:30`);
+}
+
+/**
+ * Returns the most recent daily renewal boundary (ms epoch) in Asia/Kolkata (IST).
+ * Example: resetTime="06:00"
+ *  - at 05:30 IST -> yesterday 06:00 IST
+ *  - at 07:00 IST -> today 06:00 IST
+ */
+export function getLastDispatchRenewalMs(dispatchResetTime = '06:00', now = new Date()) {
+  const reset = parseValidHHMM(dispatchResetTime, '06:00');
+  const todayIst = getIstDateString(now);
+  const todayResetMs = getIstHHMMTimestampMs(todayIst, reset);
+  if (Number.isNaN(todayResetMs)) return 0;
+  return now.getTime() >= todayResetMs ? todayResetMs : todayResetMs - 86400000;
+}
+
+/**
+ * Returns the next upcoming daily renewal boundary (ms epoch) in Asia/Kolkata (IST).
+ */
+export function getNextDispatchRenewalMs(dispatchResetTime = '06:00', now = new Date()) {
+  return getLastDispatchRenewalMs(dispatchResetTime, now) + 86400000;
+}
+
+/**
+ * Returns true if a dispatch row's status has aged past the daily renewal time.
+ */
+export function isDispatchRenewed(dispatch, dispatchResetTime = '06:00', now = new Date()) {
+  if (!dispatch || dispatch.status === 'preparing') return false;
+  const referenceIso =
+    dispatch.status === 'completed'
+      ? dispatch.completed_at || dispatch.marked_ready_at
+      : dispatch.marked_ready_at;
+  if (!referenceIso) return false;
+  const refMs = Date.parse(referenceIso);
+  if (Number.isNaN(refMs)) return false;
+  const lastRenewalMs = getLastDispatchRenewalMs(dispatchResetTime, now);
+  return refMs < lastRenewalMs;
+}
+
+/**
+ * Returns the effective dispatch object after applying daily status renewal for the active day.
+ * Historical days (ramadanDay < currentRamadanDay) keep their original status untouched.
+ */
+export function resolveEffectiveDispatch(dispatch, { currentRamadanDay, dispatchResetTime = '06:00', now = new Date() } = {}) {
+  if (!dispatch) return dispatch;
+  const isCurrentDay =
+    currentRamadanDay !== undefined && Number(dispatch.ramadan_day) === Number(currentRamadanDay);
+  if (!isCurrentDay) return dispatch;
+  if (!isDispatchRenewed(dispatch, dispatchResetTime, now)) return dispatch;
+  return {
+    ...dispatch,
+    status: 'preparing',
+    marked_ready_at: null,
+    completed_at: null,
+    meal_count_snapshot: null,
+    renewedFrom: dispatch.status,
+  };
+}
+
+/**
+ * Returns live status of the daily delivery window between deliveryStartTime and dispatchResetTime (IST).
+ */
+export function getDeliveryWindowStatus(
+  deliveryStartTime = '03:30',
+  dispatchResetTime = '06:00',
+  now = new Date()
+) {
+  const start = parseValidHHMM(deliveryStartTime, '03:30');
+  const reset = parseValidHHMM(dispatchResetTime, '06:00');
+  const [sh, sm] = start.split(':').map(Number);
+  const [rh, rm] = reset.split(':').map(Number);
+  const startMin = sh * 60 + sm;
+  const resetMin = rh * 60 + rm;
+
+  const todayIst = getIstDateString(now);
+  const startMs = getIstHHMMTimestampMs(todayIst, start);
+  const nowIstDate = new Date(now.getTime() + 5.5 * 3600000);
+  const curMin = nowIstDate.getUTCHours() * 60 + nowIstDate.getUTCMinutes();
+
+  let active = false;
+  if (startMin === resetMin) {
+    active = false;
+  } else if (startMin < resetMin) {
+    active = curMin >= startMin && curMin < resetMin;
+  } else {
+    // Overnight window (e.g. 23:00 -> 06:00)
+    active = curMin >= startMin || curMin < resetMin;
+  }
+
+  let nextStartMs = startMs;
+  if (now.getTime() >= startMs) nextStartMs += 86400000;
+  const minsUntilStart = Math.max(0, Math.round((nextStartMs - now.getTime()) / 60000));
+  const hrs = Math.floor(minsUntilStart / 60);
+  const mins = minsUntilStart % 60;
+  const startLabel = formatTime12h(start);
+  const resetLabel = formatTime12h(reset);
+
+  return {
+    active,
+    start,
+    reset,
+    startLabel,
+    resetLabel,
+    label: active
+      ? `Delivery window active (${startLabel}–${resetLabel})`
+      : `Starts ${startLabel} (in ${hrs > 0 ? `${hrs}h ` : ''}${mins}m)`,
+  };
+}

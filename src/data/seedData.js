@@ -685,6 +685,8 @@ export function createInitialSeedData() {
     ramadan_start_date: '2026-12-04',
     current_ramadan_day: 14,
     daily_cutoff_time: '21:00',
+    delivery_start_time: '03:30',
+    dispatch_reset_time: '06:00',
     buffer_percentage: 5,
     rider_pin: '1234',
     authorized_admin_emails: ['admin@markaz.org'],

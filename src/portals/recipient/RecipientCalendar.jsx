@@ -33,6 +33,8 @@ export function RecipientCalendar({
 }) {
   const currentDay = Number(settings.current_ramadan_day) || 14;
   const cutoffFormatted = formatTime12h(settings.daily_cutoff_time);
+  const deliveryStartFormatted = formatTime12h(settings.delivery_start_time || '03:30');
+  const dispatchResetFormatted = formatTime12h(settings.dispatch_reset_time || '06:00');
   const isGuideGroup = user.role === 'guide' && Number(user.people_count) > 1;
   const maxPeople = Number(user.people_count) || 1;
 
@@ -163,6 +165,9 @@ export function RecipientCalendar({
               }`}
             >
               {countdown.label}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 py-0.5 text-[10.5px] font-bold text-[#5C544D]">
+              Delivery {deliveryStartFormatted} • Renews {dispatchResetFormatted} IST
             </span>
           </div>
         </div>

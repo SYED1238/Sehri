@@ -1,5 +1,10 @@
 import { createInitialSeedData } from '../data/seedData.js';
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
+import {
+  getLastDispatchRenewalMs,
+  isDispatchRenewed,
+  resolveEffectiveDispatch,
+} from '../utils/dateUtils.js';
 
 const STORAGE_KEY = 'markaz_sehri_db_v1';
 const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
@@ -26,9 +31,10 @@ const STRUCTURED_PROFILE_FIELDS = [
 ];
 const USER_COLUMNS = `${LEGACY_USER_COLUMNS},${STRUCTURED_PROFILE_FIELDS.join(',')}`;
 const OVERRIDE_COLUMNS = 'id,user_id,ramadan_day,is_available,requested_count';
-const DISPATCH_COLUMNS = 'id,ramadan_day,hostel_id,status,marked_ready_at,meal_count_snapshot';
+const DISPATCH_COLUMNS =
+  'id,ramadan_day,hostel_id,status,marked_ready_at,completed_at,meal_count_snapshot';
 const ADMIN_SETTINGS_COLUMNS =
-  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,buffer_percentage,rider_pin,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
+  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,delivery_start_time,dispatch_reset_time,buffer_percentage,rider_pin,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
 const DELETION_REQUEST_COLUMNS =
   'id,email,phone,status,requested_at,processed_at,processed_by,purged_user_found';
 const INVENTORY_CATEGORY_COLUMNS = 'id,name,created_at';
@@ -563,10 +569,14 @@ function readLocalDb() {
     });
     if (
       parsed.app_settings.enable_android_browser_gate === undefined ||
-      parsed.app_settings.play_store_url === undefined
+      parsed.app_settings.play_store_url === undefined ||
+      parsed.app_settings.delivery_start_time === undefined ||
+      parsed.app_settings.dispatch_reset_time === undefined
     ) {
       parsed.app_settings = {
         ...parsed.app_settings,
+        delivery_start_time: parsed.app_settings.delivery_start_time || '03:30',
+        dispatch_reset_time: parsed.app_settings.dispatch_reset_time || '06:00',
         enable_android_browser_gate: Boolean(parsed.app_settings.enable_android_browser_gate),
         play_store_url: parsed.app_settings.play_store_url || DEFAULT_PLAY_STORE_URL,
       };
@@ -657,6 +667,8 @@ function applyPublicConfigToSettings(prevSettings, publicCfg = {}) {
     ramadan_start_date: publicCfg.ramadan_start_date || '2026-12-04',
     current_ramadan_day: Number(publicCfg.current_ramadan_day) || 14,
     daily_cutoff_time: publicCfg.daily_cutoff_time || '21:00',
+    delivery_start_time: publicCfg.delivery_start_time || '03:30',
+    dispatch_reset_time: publicCfg.dispatch_reset_time || '06:00',
     buffer_percentage: Number(publicCfg.buffer_percentage ?? 5),
     announcement: publicCfg.announcement || '',
     enable_android_browser_gate: Boolean(publicCfg.enable_android_browser_gate),
@@ -667,16 +679,21 @@ function applyPublicConfigToSettings(prevSettings, publicCfg = {}) {
 function applyRiderPayload(prevCache, rd) {
   if (!rd) return prevCache;
   const readyItems = Array.isArray(rd.readyItems) ? rd.readyItems : [];
-  const nextSettings =
-    rd.announcement !== undefined
-      ? { ...prevCache.app_settings, announcement: rd.announcement || '' }
-      : prevCache.app_settings;
+  const nextSettings = {
+    ...prevCache.app_settings,
+    ...(rd.announcement !== undefined ? { announcement: rd.announcement || '' } : {}),
+    ...(rd.deliveryStartTime ? { delivery_start_time: rd.deliveryStartTime } : {}),
+    ...(rd.dispatchResetTime ? { dispatch_reset_time: rd.dispatchResetTime } : {}),
+  };
   return {
     ...prevCache,
     app_settings: nextSettings,
     riderSnapshot: {
       currentRamadanDay: Number(rd.currentRamadanDay) || nextSettings.current_ramadan_day,
       ramadanStartDate: rd.ramadanStartDate || nextSettings.ramadan_start_date,
+      deliveryStartTime: rd.deliveryStartTime || nextSettings.delivery_start_time || '03:30',
+      dispatchResetTime: rd.dispatchResetTime || nextSettings.dispatch_reset_time || '06:00',
+      lastRenewalAt: rd.lastRenewalAt || null,
       readyItems,
       totalPackagesReady: readyItems.reduce((sum, i) => sum + (Number(i.packagesCount) || 0), 0),
       completedCount: Number(rd.completedCount) || 0,
@@ -1802,6 +1819,8 @@ export async function updateSettings(partial) {
     'ramadan_start_date',
     'current_ramadan_day',
     'daily_cutoff_time',
+    'delivery_start_time',
+    'dispatch_reset_time',
     'buffer_percentage',
     'rider_pin',
     'authorized_admin_emails',
@@ -1828,6 +1847,20 @@ export async function updateSettings(partial) {
       throw new Error('Daily cutoff time must use 24-hour HH:MM format.');
     }
     cleaned.daily_cutoff_time = t;
+  }
+  if (cleaned.delivery_start_time !== undefined) {
+    const t = String(cleaned.delivery_start_time || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      throw new Error('Delivery start time must use 24-hour HH:MM format.');
+    }
+    cleaned.delivery_start_time = t;
+  }
+  if (cleaned.dispatch_reset_time !== undefined) {
+    const t = String(cleaned.dispatch_reset_time || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      throw new Error('Status renewal time must use 24-hour HH:MM format.');
+    }
+    cleaned.dispatch_reset_time = t;
   }
   if (cleaned.ramadan_start_date !== undefined) {
     const d = String(cleaned.ramadan_start_date || '').trim();
@@ -1892,7 +1925,13 @@ export async function updateSettings(partial) {
     let error = null;
 
     if (Object.keys(payload).length > 0) {
-      const optionalCols = ['announcement', 'enable_android_browser_gate', 'play_store_url'];
+      const optionalCols = [
+        'announcement',
+        'delivery_start_time',
+        'dispatch_reset_time',
+        'enable_android_browser_gate',
+        'play_store_url',
+      ];
       let selectCols = ADMIN_SETTINGS_COLUMNS.split(',');
       let res = await supabase
         .from('app_settings')
@@ -1938,11 +1977,13 @@ export async function updateSettings(partial) {
     const affectsRider =
       'rider_pin' in cleaned ||
       'current_ramadan_day' in cleaned ||
+      'delivery_start_time' in cleaned ||
+      'dispatch_reset_time' in cleaned ||
       'announcement' in cleaned ||
       'ramadan_start_date' in cleaned;
-      emitDataChange(affectsRider ? 'rider_sync' : 'settings_sync');
-      invalidatePublicConfigCache();
-      void broadcastSyncSignal('settings_sync');
+    emitDataChange(affectsRider ? 'rider_sync' : 'settings_sync');
+    invalidatePublicConfigCache();
+    void broadcastSyncSignal('settings_sync');
     if (affectsRider) {
       void broadcastSyncSignal('rider_sync');
     }
@@ -3453,25 +3494,33 @@ export function getDispatchesForDay(ramadanDay) {
   return daily_dispatches.filter((d) => Number(d.ramadan_day) === Number(ramadanDay));
 }
 
-export function getDispatchForHostelDay(ramadanDay, hostelId) {
+export function getDispatchForHostelDay(ramadanDay, hostelId, now = new Date()) {
+  const { app_settings } = getActiveDb();
   const dispatches = getDispatchesForDay(ramadanDay);
-  return (
+  const raw =
     dispatches.find((d) => d.hostel_id === hostelId) || {
       id: null,
       ramadan_day: Number(ramadanDay),
       hostel_id: hostelId,
       status: 'preparing',
       marked_ready_at: null,
+      completed_at: null,
       meal_count_snapshot: null,
-    }
-  );
+    };
+  return resolveEffectiveDispatch(raw, {
+    currentRamadanDay: app_settings?.current_ramadan_day,
+    dispatchResetTime: app_settings?.dispatch_reset_time || '06:00',
+    now,
+  });
 }
 
-export function getKitchenSummaryForDay(ramadanDay) {
+export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   const db = getActiveDb();
   const dayNum = Number(ramadanDay);
   const { hostels, users, availability_overrides, daily_dispatches, app_settings } = db;
   const bufferPct = Number(app_settings.buffer_percentage) || 0;
+  const currentDay = Number(app_settings.current_ramadan_day) || 14;
+  const dispatchResetTime = app_settings.dispatch_reset_time || '06:00';
 
   const approvedHostels = hostels.filter((h) => h.status === 'approved');
   const mainApprovedHostels = approvedHostels.filter((h) => !h.parent_hostel_id);
@@ -3519,6 +3568,7 @@ export function getKitchenSummaryForDay(ramadanDay) {
   let totalPackagesToCook = 0;
   let readyHostelsCount = 0;
   let completedHostelsCount = 0;
+  let renewedHostelsCount = 0;
 
   const rows = orderedApprovedHostels.map((hostel) => {
     const parentHostel = hostel.parent_hostel_id
@@ -3549,15 +3599,22 @@ export function getKitchenSummaryForDay(ramadanDay) {
     const packagesToPack =
       activeCount === 0 ? 0 : Math.ceil(activeCount * (1 + bufferPct / 100));
 
-    const dispatch = dayDispatchMap.get(hostel.id) || {
+    const rawDispatch = dayDispatchMap.get(hostel.id) || {
       id: null,
       ramadan_day: dayNum,
       hostel_id: hostel.id,
       status: 'preparing',
       marked_ready_at: null,
+      completed_at: null,
       meal_count_snapshot: null,
     };
+    const dispatch = resolveEffectiveDispatch(rawDispatch, {
+      currentRamadanDay: currentDay,
+      dispatchResetTime,
+      now,
+    });
 
+    if (dispatch.renewedFrom) renewedHostelsCount += 1;
     if (dispatch.status === 'ready') readyHostelsCount += 1;
     if (dispatch.status === 'completed') completedHostelsCount += 1;
 
@@ -3589,6 +3646,7 @@ export function getKitchenSummaryForDay(ramadanDay) {
     activeLocationsCount: approvedHostels.length,
     readyHostelsCount,
     completedHostelsCount,
+    renewedHostelsCount,
     pendingUsersCount: pendingUsers.length,
     pendingHostelsCount: pendingHostels.length,
     pendingDeletionRequestsCount,
@@ -3609,6 +3667,7 @@ export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
     (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
   );
 
+  const nowIso = new Date().toISOString();
   const nextPayload = {
     ramadan_day: dayNum,
     hostel_id: hostelId,
@@ -3616,7 +3675,10 @@ export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
     marked_ready_at:
       status === 'preparing'
         ? null
-        : existing?.marked_ready_at || new Date().toISOString(),
+        : status === 'ready'
+          ? nowIso
+          : existing?.marked_ready_at || nowIso,
+    completed_at: status === 'completed' ? nowIso : null,
     meal_count_snapshot:
       status === 'preparing'
         ? null
@@ -3694,7 +3756,11 @@ export async function markAllHostelsReady(ramadanDay) {
       ramadan_day: dayNum,
       hostel_id: row.hostel.id,
       status: 'ready',
-      marked_ready_at: existing?.marked_ready_at || nowIso,
+      marked_ready_at:
+        row.dispatch.status === 'preparing' || row.dispatch.renewedFrom
+          ? nowIso
+          : existing?.marked_ready_at || nowIso,
+      completed_at: null,
       meal_count_snapshot: row.packagesToPack,
     });
   }
@@ -3752,13 +3818,37 @@ export async function fetchRiderReadyDispatchesRemote(pin) {
   return { ok: true, data: remoteCache.riderSnapshot };
 }
 
-export function getReadyDispatchesForRider() {
+export function getReadyDispatchesForRider(now = new Date()) {
   if (isUsingLiveSupabase()) {
-    return remoteCache.riderSnapshot;
+    const snap = remoteCache.riderSnapshot;
+    const resetTime =
+      snap.dispatchResetTime || remoteCache.app_settings?.dispatch_reset_time || '06:00';
+    const startTime =
+      snap.deliveryStartTime || remoteCache.app_settings?.delivery_start_time || '03:30';
+    const lastRenewalMs = getLastDispatchRenewalMs(resetTime, now);
+    const activeReadyItems = (snap.readyItems || []).filter((item) => {
+      if (!item?.markedReadyAt) return false;
+      const ms = Date.parse(item.markedReadyAt);
+      return Number.isFinite(ms) && ms >= lastRenewalMs;
+    });
+    const serverRenewalMs = snap.lastRenewalAt ? Date.parse(snap.lastRenewalAt) : 0;
+    const completedValid = !serverRenewalMs || lastRenewalMs <= serverRenewalMs;
+    return {
+      ...snap,
+      deliveryStartTime: startTime,
+      dispatchResetTime: resetTime,
+      lastRenewalMs,
+      readyItems: activeReadyItems,
+      totalPackagesReady: activeReadyItems.reduce((sum, item) => sum + (Number(item.packagesCount) || 0), 0),
+      completedCount: completedValid ? Number(snap.completedCount) || 0 : 0,
+    };
   }
 
   const db = readLocalDb();
   const currentDay = Number(db.app_settings.current_ramadan_day);
+  const startTime = db.app_settings.delivery_start_time || '03:30';
+  const resetTime = db.app_settings.dispatch_reset_time || '06:00';
+  const lastRenewalMs = getLastDispatchRenewalMs(resetTime, now);
   const approvedHostels = db.hostels.filter((h) => h.status === 'approved');
   const hostelMap = new Map(approvedHostels.map((h) => [h.id, h]));
 
@@ -3769,6 +3859,8 @@ export function getReadyDispatchesForRider() {
     if (Number(disp.ramadan_day) !== currentDay) continue;
     const hostel = hostelMap.get(disp.hostel_id);
     if (!hostel) continue;
+
+    if (isDispatchRenewed(disp, resetTime, now)) continue;
 
     if (disp.status === 'completed') {
       completedCount += 1;
@@ -3803,6 +3895,9 @@ export function getReadyDispatchesForRider() {
   return {
     currentRamadanDay: currentDay,
     ramadanStartDate: db.app_settings.ramadan_start_date,
+    deliveryStartTime: startTime,
+    dispatchResetTime: resetTime,
+    lastRenewalMs,
     readyItems,
     totalPackagesReady: readyItems.reduce((sum, item) => sum + item.packagesCount, 0),
     completedCount,

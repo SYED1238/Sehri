@@ -17,7 +17,12 @@ import {
   UserMinus,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/GlassUI';
-import { formatTimestampTime, getGregorianDateForRamadanDay } from '../../utils/dateUtils';
+import {
+  formatTime12h,
+  formatTimestampTime,
+  getDeliveryWindowStatus,
+  getGregorianDateForRamadanDay,
+} from '../../utils/dateUtils';
 
 function escapeCsvCell(value) {
   let str = String(value ?? '');
@@ -44,6 +49,10 @@ export function AdminDashboardTab({
   const dateInfo = getGregorianDateForRamadanDay(settings.ramadan_start_date, selectedDay);
   const isToday = selectedDay === currentDay;
   const hasPreparing = summary.rows.some((r) => r.dispatch.status === 'preparing');
+  const deliveryWindow = getDeliveryWindowStatus(
+    settings.delivery_start_time,
+    settings.dispatch_reset_time
+  );
 
   const handleCopyWhatsAppSummary = async () => {
     const lines = [
@@ -148,6 +157,30 @@ export function AdminDashboardTab({
               <p className="text-xs font-medium text-[#5C544D]">
                 {dateInfo.fullLabel} • Safety buffer: +{summary.bufferPercentage}%
               </p>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${
+                    deliveryWindow.active
+                      ? 'bg-[#EAF6EF] text-[#17593A]'
+                      : 'bg-[#F5F0E7] text-[#5C544D]'
+                  }`}
+                >
+                  <Truck className="h-3 w-3" />
+                  <span>
+                    {deliveryWindow.active ? 'Delivery Active • ' : 'Delivery '}
+                    {formatTime12h(settings.delivery_start_time || '03:30')}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#EDE5D8] px-2.5 py-0.5 text-[#5C544D]">
+                  <RotateCcw className="h-3 w-3 text-[#E66B50]" />
+                  <span>Renews {formatTime12h(settings.dispatch_reset_time || '06:00')} IST</span>
+                </span>
+                {isToday && summary.renewedHostelsCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2.5 py-0.5 text-[#17593A]">
+                    {summary.renewedHostelsCount} auto-renewed
+                  </span>
+                ) : null}
+              </div>
             </div>
           </div>
 
@@ -408,6 +441,10 @@ export function AdminDashboardTab({
                         {dispatch.marked_ready_at && dispatch.status !== 'preparing' ? (
                           <p className="text-[10px] font-medium text-[#82786F]">
                             At {formatTimestampTime(dispatch.marked_ready_at)}
+                          </p>
+                        ) : dispatch.renewedFrom ? (
+                          <p className="text-[10px] font-semibold text-[#17593A]">
+                            Renewed {formatTime12h(settings.dispatch_reset_time || '06:00')}
                           </p>
                         ) : null}
                       </div>
