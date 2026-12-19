@@ -6,10 +6,12 @@ import {
   Percent,
   RotateCcw,
   Save,
+  ShieldAlert,
   Smartphone,
   Truck,
 } from 'lucide-react';
 import { formatTime12h } from '../../utils/dateUtils';
+import { AdminControlPanel } from './AdminControlPanel';
 import { AdminEmailsManager } from './AdminEmailsManager';
 
 const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.markaz.sehri';
@@ -17,9 +19,15 @@ const DEFAULT_PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=co
 export function AdminSettingsTab({
   settings,
   currentAdminEmail,
+  accessState = null,
   liveSupabase = false,
   canManage = true,
   isMasterAdmin = false,
+  refreshing = false,
+  hydrating = false,
+  pendingAdminRequestsCount = 0,
+  onRefresh,
+  onSignOut,
   onOpenAdminManagement,
   onUpdateSettings,
   onResetDemoData,
@@ -106,8 +114,42 @@ export function AdminSettingsTab({
     }
   };
 
+  if (!isMasterAdmin) {
+    return (
+      <section
+        role="alert"
+        className="glass-card mx-auto max-w-lg rounded-[28px] p-8 text-center space-y-3"
+      >
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FCEAE6] text-[#9E3520]">
+          <ShieldAlert className="h-6 w-6" />
+        </div>
+        <h2 className="font-display text-lg font-extrabold text-[#191817]">
+          Access Denied
+        </h2>
+        <p className="text-xs leading-relaxed text-[#5C544D]">
+          System Settings are restricted exclusively to the three authorized Master Admin accounts.
+        </p>
+      </section>
+    );
+  }
+
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <div className="space-y-5">
+      {/* Control panel rendered exclusively on Profile and Master Admin Settings */}
+      <AdminControlPanel
+        email={currentAdminEmail}
+        accessState={accessState}
+        isMasterAdmin={isMasterAdmin}
+        liveSupabase={liveSupabase}
+        refreshing={refreshing}
+        hydrating={hydrating}
+        pendingAdminRequestsCount={pendingAdminRequestsCount}
+        onRefresh={onRefresh}
+        onOpenAdminManagement={onOpenAdminManagement}
+        onSignOut={onSignOut}
+      />
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {/* Operational Settings */}
       <form onSubmit={handleSaveGeneral} className="glass-card rounded-[28px] p-5 sm:p-7 space-y-5">
         <div>
@@ -430,6 +472,7 @@ export function AdminSettingsTab({
             </>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

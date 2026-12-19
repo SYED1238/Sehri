@@ -327,7 +327,7 @@ export function PermissionMatrixModal({
               <div className="grid grid-cols-1 items-center gap-2 bg-[#FAF7F1] px-4 py-2.5 text-[11px] text-[#82786F] sm:grid-cols-[minmax(0,1fr)_76px_76px_76px]">
                 <span className="flex items-center gap-1.5 font-semibold">
                   <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#82786F]" />
-                  <span>Admin Management, Master Admins, Audit &amp; Revocation</span>
+                  <span>System Settings, Admin Management, Master Admins, Audit &amp; Revocation</span>
                 </span>
                 <span className="hidden text-center text-[10px] font-bold uppercase sm:inline">Locked</span>
                 <span className="hidden text-center text-[10px] font-bold uppercase sm:inline">Locked</span>

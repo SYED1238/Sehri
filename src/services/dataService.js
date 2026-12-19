@@ -20,7 +20,9 @@ import {
 import {
   ADMIN_PERMISSION_MODULES,
   ADMIN_ROLES,
+  FORBIDDEN_NORMAL_ADMIN_MODULES,
   canAccessMasterAdminSection,
+  canAccessSettings,
   canAppointOrRemoveMasterAdmin,
   canRevokeAccounts,
   createEmptyPermissionsMap,
@@ -853,9 +855,15 @@ export function getLastSyncedAt() {
 // SUPABASE HYDRATION & SCOPED REALTIME SYNC
 // ============================================================================
 
-function applyPublicConfigToSettings(prevSettings, publicCfg = {}) {
+function applyPublicConfigToSettings(prevSettings, publicCfg = {}, { clearAdminOnly = true } = {}) {
   return {
     ...prevSettings,
+    ...(clearAdminOnly
+      ? {
+          authorized_admin_emails: [],
+          master_admin_invite_expiry_hours: null,
+        }
+      : {}),
     ramadan_start_date: publicCfg.ramadan_start_date || '2026-12-04',
     current_ramadan_day: Number(publicCfg.current_ramadan_day) || 14,
     daily_cutoff_time: publicCfg.daily_cutoff_time || '21:00',
@@ -1129,7 +1137,7 @@ async function flushScopedRealtimeSync() {
     }
 
     if (scopes.has('settings')) {
-      if (nextCache.isAdminVerified) {
+      if (canAccessSettings(nextCache.adminAccess)) {
         const settingsRes = await supabase
           .from('app_settings')
           .select(ADMIN_SETTINGS_COLUMNS)
@@ -1147,7 +1155,9 @@ async function flushScopedRealtimeSync() {
         const configRes = await supabase.rpc('get_public_app_config');
         if (!configRes.error && configRes.data) {
           writeJsonCache(PUBLIC_CONFIG_CACHE_KEY, configRes.data);
-          nextCache.app_settings = applyPublicConfigToSettings(nextCache.app_settings, configRes.data);
+          nextCache.app_settings = applyPublicConfigToSettings(nextCache.app_settings, configRes.data, {
+            clearAdminOnly: true,
+          });
           changed = true;
         }
       }
@@ -1926,7 +1936,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         hasAdminPermission(nextAdminAccess, 'students', 'view') ||
         hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
       const canViewDashboard = isMaster || hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
-      const canViewSettings = isMaster || hasAdminPermission(nextAdminAccess, 'settings', 'view');
+      const canViewSettings = isMaster;
       const canViewInventory = isMaster || hasAdminPermission(nextAdminAccess, 'inventory', 'view');
       const canViewGroups =
         isMaster ||
@@ -2533,7 +2543,34 @@ export function getSettings() {
   return getActiveDb().app_settings;
 }
 
-export async function updateSettings(partial) {
+export async function updateSettings(partial, { _localActorEmail = null } = {}) {
+  if (isUsingLiveSupabase()) {
+    if (!canAccessSettings(remoteCache.adminAccess)) {
+      const err = new Error('Unauthorized: Only Master Admins can modify system settings.');
+      err.code = '42501';
+      throw err;
+    }
+  } else {
+    const dbCheck = readLocalDb();
+    let storedEmail = '';
+    if (!_localActorEmail && typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('markaz_sehri_auth_v1');
+        const parsed = raw ? JSON.parse(raw) : null;
+        storedEmail = String(parsed?.adminSession?.email || '').trim().toLowerCase();
+      } catch {
+        storedEmail = '';
+      }
+    }
+    const actorEmail = String(_localActorEmail || storedEmail || '').trim().toLowerCase();
+    const actor = actorEmail ? getLocalActorContext(dbCheck, actorEmail) : { is_master: false };
+    if (!actor.is_master) {
+      const err = new Error('Unauthorized: Only Master Admins can modify system settings.');
+      err.code = '42501';
+      throw err;
+    }
+  }
+
   const ALLOWED_SETTINGS_KEYS = [
     'ramadan_start_date',
     'current_ramadan_day',
@@ -7364,7 +7401,8 @@ export async function refreshAdminAccessState() {
 
 export function getAdminPermissionModules() {
   const mods = isUsingLiveSupabase() ? remoteCache.adminAccess?.modules : ADMIN_PERMISSION_MODULES;
-  return Array.isArray(mods) && mods.length > 0 ? mods : ADMIN_PERMISSION_MODULES;
+  const list = Array.isArray(mods) && mods.length > 0 ? mods : ADMIN_PERMISSION_MODULES;
+  return list.filter((m) => !FORBIDDEN_NORMAL_ADMIN_MODULES.includes(m?.module_key));
 }
 
 export function getMasterAdminOverview() {

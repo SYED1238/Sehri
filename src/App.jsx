@@ -142,7 +142,7 @@ function AppShell() {
                 }
               />
               <Route
-                path="/admin"
+                path="/admin/*"
                 element={
                   <PortalRouteGuard portal="admin" auth={auth}>
                     <AdminPortal />

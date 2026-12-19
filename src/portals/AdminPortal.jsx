@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Bike,
   Building2,
@@ -12,7 +13,7 @@ import {
   RefreshCw,
   Settings,
   ShieldAlert,
-  ShieldCheck,
+  UserCircle2,
   Users,
 } from 'lucide-react';
 import { useMarkazState } from '../hooks/useMarkazState';
@@ -101,8 +102,8 @@ import {
 } from '../services/authService';
 import {
   canAccessMasterAdminSection,
+  canManageSettings,
   canRevokeAccounts,
-  formatAdminRoleLabel,
   getVisibleAdminNavIds,
   getVisibleApprovalSubTabs,
   hasAdminPermission,
@@ -117,7 +118,52 @@ import { AdminPeopleTab } from './admin/AdminPeopleTab';
 import { AdminRidersTab } from './admin/AdminRidersTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
 import { AdminManagementTab } from './admin/AdminManagementTab';
+import { AdminProfileTab } from './admin/AdminProfileTab';
 import { AdminSettingsTab } from './admin/AdminSettingsTab';
+
+const ADMIN_SECTION_ALIASES = Object.freeze({
+  dashboard: 'dashboard',
+  hostels: 'hostels',
+  groups: 'groups',
+  approvals: 'approvals',
+  riders: 'riders',
+  people: 'people',
+  students: 'people',
+  inventory: 'inventory',
+  admin_management: 'admin_management',
+  'admin-management': 'admin_management',
+  adminmgmt: 'admin_management',
+  'admin-mgmt': 'admin_management',
+  profile: 'profile',
+  settings: 'settings',
+});
+
+function resolveRequestedAdminSection(location) {
+  const pathname = String(location?.pathname || '/admin');
+  const suffix = pathname.replace(/^\/admin\/?/, '').split('/')[0]?.trim().toLowerCase() || '';
+  if (suffix && ADMIN_SECTION_ALIASES[suffix]) {
+    return ADMIN_SECTION_ALIASES[suffix];
+  }
+  const params = new URLSearchParams(location?.search || '');
+  const paramVal = String(params.get('tab') || params.get('section') || '').trim().toLowerCase();
+  if (paramVal && ADMIN_SECTION_ALIASES[paramVal]) {
+    return ADMIN_SECTION_ALIASES[paramVal];
+  }
+  const hashVal = String(location?.hash || '').replace(/^#/, '').trim().toLowerCase();
+  if (hashVal && ADMIN_SECTION_ALIASES[hashVal]) {
+    return ADMIN_SECTION_ALIASES[hashVal];
+  }
+  return null;
+}
+
+function buildAdminSectionPath(tabId, currentSearch = '') {
+  const segment = tabId === 'admin_management' ? 'admin-management' : tabId;
+  const params = new URLSearchParams(currentSearch || '');
+  params.delete('tab');
+  params.delete('section');
+  const qs = params.toString();
+  return `/admin/${segment}${qs ? `?${qs}` : ''}`;
+}
 
 function isAuthDeniedError(err) {
   const code = String(err?.code || '');
@@ -132,6 +178,8 @@ function isAuthDeniedError(err) {
 export function AdminPortal() {
   const { auth, backend, db, settings } = useMarkazState();
   const { showToast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const adminSession = getActiveAdminSession();
   const adminAuthUser = !adminSession ? getAdminPortalAuthUser() : null;
@@ -144,7 +192,20 @@ export function AdminPortal() {
   const visibleNavIds = adminSession ? getVisibleAdminNavIds(accessState) : [];
   const allowedApprovalSubTabs = adminSession ? getVisibleApprovalSubTabs(accessState) : [];
 
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const requestedTab = resolveRequestedAdminSection(location);
+  const defaultTab = visibleNavIds[0] || 'profile';
+  const deniedTab =
+    adminSession && requestedTab && !visibleNavIds.includes(requestedTab) ? requestedTab : null;
+  const activeTab =
+    deniedTab || (requestedTab && visibleNavIds.includes(requestedTab) ? requestedTab : defaultTab);
+
+  const selectTab = (tabId) => {
+    const nextPath = buildAdminSectionPath(tabId, location.search);
+    if (`${location.pathname}${location.search}` !== nextPath || location.hash) {
+      navigate(nextPath);
+    }
+  };
+
   const [approvalsSubTab, setApprovalsSubTab] = useState(null);
   const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
   const [selectedCycleDate, setSelectedCycleDate] = useState(null);
@@ -170,14 +231,6 @@ export function AdminPortal() {
     setSelectedDay(Number(settings.current_ramadan_day) || 14);
     setSelectedCycleDate(null);
   }, [settings.current_ramadan_day]);
-
-  // Keep active tab strictly inside permitted navigation whenever permissions change mid-session
-  useEffect(() => {
-    if (!adminSession) return;
-    if (visibleNavIds.length > 0 && !visibleNavIds.includes(activeTab)) {
-      setActiveTab(visibleNavIds[0]);
-    }
-  }, [adminSession?.email, activeTab, visibleNavIds.join(',')]);
 
   useEffect(() => {
     if (adminSession && isUsingLiveSupabase() && canViewDashboard) {
@@ -369,14 +422,11 @@ export function AdminPortal() {
       icon: Crown,
       badge: pendingAdminRequests.length,
     },
+    { id: 'profile', label: 'Profile', icon: UserCircle2 },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
   const navItems = allNavItems.filter((item) => visibleNavIds.includes(item.id));
-  const roleLabel = formatAdminRoleLabel(
-    accessState?.admin_role,
-    accessState?.master_admin_position
-  );
   const pendingInvite =
     !isMasterAdmin && accessState?.pending_master_invite ? accessState.pending_master_invite : null;
 
@@ -665,116 +715,40 @@ export function AdminPortal() {
 
   return (
     <div className="mx-auto max-w-[1220px] space-y-5 pb-32 sm:pb-14">
-      {/* FoodBliz Dark Charcoal Admin Command Header */}
-      <section className="no-print rounded-[28px] border border-[#2C2824] bg-[#191817] p-5 text-[#FAF7F1] shadow-[0_24px_48px_-22px_rgba(25,24,23,0.45)] sm:px-7 sm:py-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3.5">
-            <div
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl shadow-[0_10px_22px_-10px_rgba(230,107,80,0.75)] ${
-                isMasterAdmin ? 'bg-[#F3B34F] text-[#191817]' : 'bg-[#E66B50] text-[#FAF7F1]'
+      {/* Desktop Section Navigation (light pill bar — control panel lives ONLY on Profile & Master Settings) */}
+      {navItems.length > 0 ? (
+        <nav
+          aria-label="Admin Portal sections"
+          className="no-print hidden flex-wrap items-center gap-1.5 rounded-[24px] border border-[#DFD5C5] bg-[#FAF7F1]/92 p-2 shadow-xs backdrop-blur-sm sm:flex"
+        >
+          {navItems.map(({ id, label, icon: Icon, badge }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => selectTab(id)}
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition-all ${
+                !deniedTab && activeTab === id
+                  ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_24px_-12px_rgba(230,107,80,0.85)]'
+                  : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
               }`}
             >
-              {isMasterAdmin ? <Crown className="h-5 w-5" /> : <ShieldCheck className="h-5 w-5" />}
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-base font-extrabold text-[#FAF7F1] sm:text-lg">
-                  Markaz Coordinator Control
-                </h1>
+              <Icon className="h-4 w-4" />
+              <span>{label}</span>
+              {badge > 0 ? (
                 <span
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-[0.1em] uppercase ${
-                    accessState?.is_primary_master_admin
-                      ? 'bg-[#F3B34F] text-[#191817]'
-                      : isMasterAdmin
-                        ? 'bg-[#F3B34F]/25 text-[#F3B34F]'
-                        : 'bg-white/12 text-[#FAF7F1]/85'
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                    !deniedTab && activeTab === id
+                      ? 'bg-[#FAF7F1] text-[#191817]'
+                      : 'bg-[#F3B34F] text-[#191817]'
                   }`}
                 >
-                  {roleLabel}
+                  {badge}
                 </span>
-                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#E66B50]/20 px-2.5 py-0.5 text-[10px] font-bold tracking-[0.12em] text-[#F3B34F] uppercase">
-                  {isUsingLiveSupabase() ? 'Live DB' : 'Demo'}
-                </span>
-              </div>
-              <p className="break-all text-xs text-[#FAF7F1]/65">
-                Signed in as{' '}
-                <span className="font-semibold text-[#FAF7F1]">{adminSession.email}</span>
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={refreshing || backend.hydrating}
-              onClick={handleManualRefresh}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/8 px-4 py-2 text-xs font-semibold text-[#FAF7F1] transition hover:bg-white/14 disabled:opacity-60"
-              title="Sync latest permissions, approvals & dispatches"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 text-[#F3B34F] ${
-                  refreshing || backend.hydrating ? 'animate-spin' : ''
-                }`}
-              />
-              <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+              ) : null}
             </button>
-
-            {isMasterAdmin ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin_management')}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-[#F3B34F]/50 bg-[#F3B34F]/15 px-4 py-2 text-xs font-bold text-[#F3B34F] transition hover:bg-[#F3B34F] hover:text-[#191817]"
-              >
-                <Crown className="h-3.5 w-3.5" />
-                <span>
-                  Admin Management
-                  {pendingAdminRequests.length > 0 ? ` (${pendingAdminRequests.length})` : ''}
-                </span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/15 bg-white/8 px-4 py-2 text-xs font-semibold text-[#FAF7F1] transition hover:bg-white/14"
-            >
-              <LogOut className="h-3.5 w-3.5 text-[#F3B34F]" />
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </div>
-
-        {navItems.length > 0 ? (
-          <div className="mt-4 hidden flex-wrap items-center gap-2 border-t border-white/10 pt-3.5 sm:flex">
-            {navItems.map(({ id, label, icon: Icon, badge }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition-all ${
-                  activeTab === id
-                    ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_24px_-12px_rgba(230,107,80,0.85)]'
-                    : 'text-[#FAF7F1]/75 hover:bg-white/10 hover:text-[#FAF7F1]'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{label}</span>
-                {badge > 0 ? (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
-                      activeTab === id
-                        ? 'bg-[#FAF7F1] text-[#191817]'
-                        : 'bg-[#F3B34F] text-[#191817]'
-                    }`}
-                  >
-                    {badge}
-                  </span>
-                ) : null}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </section>
+          ))}
+        </nav>
+      ) : null}
 
       {/* Pending Master Admin Appointment Banner (for existing approved Normal Admins) */}
       {pendingInvite ? (
@@ -853,7 +827,63 @@ export function AdminPortal() {
         </section>
       ) : null}
 
-      {activeTab === 'dashboard' && visibleNavIds.includes('dashboard') && (
+      {deniedTab ? (
+        <section
+          role="alert"
+          data-testid="admin-access-denied"
+          className="glass-card mx-auto max-w-lg rounded-[28px] p-8 text-center space-y-4"
+        >
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#FCEAE6] text-[#9E3520]">
+            <ShieldAlert className="h-7 w-7" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold tracking-[0.14em] text-[#E66B50] uppercase">
+              Access Denied
+            </p>
+            <h2 className="font-display text-xl font-extrabold text-[#191817]">
+              {deniedTab === 'settings'
+                ? 'Unauthorized — Master Admins Only'
+                : deniedTab === 'admin_management'
+                  ? 'Admin Management Restricted'
+                  : 'Unauthorized Section'}
+            </h2>
+            <p className="text-xs leading-relaxed text-[#5C544D]">
+              {deniedTab === 'settings'
+                ? 'System Settings (Ramadan calendar, daily cutoff, kitchen buffer, delivery window, reset schedule, and platform controls) can only be accessed by the three authorized Master Admin accounts.'
+                : deniedTab === 'admin_management'
+                  ? 'Admin Management, Master Admin hierarchy controls, audit logs, and account revocation are restricted exclusively to Master Admin accounts.'
+                  : 'Your current Admin account does not have permission to open this section.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            {visibleNavIds.includes('profile') ? (
+              <button
+                type="button"
+                onClick={() => selectTab('profile')}
+                className="fb-btn-coral text-xs"
+              >
+                <UserCircle2 className="h-4 w-4" />
+                <span>Open My Profile</span>
+              </button>
+            ) : null}
+            {visibleNavIds.find((id) => id !== 'profile') ? (
+              <button
+                type="button"
+                onClick={() => selectTab(visibleNavIds.find((id) => id !== 'profile'))}
+                className="fb-btn-cream text-xs"
+              >
+                <span>Back to Portal</span>
+              </button>
+            ) : null}
+            <button type="button" onClick={handleSignOut} className="fb-btn-cream text-xs">
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {!deniedTab && activeTab === 'dashboard' && visibleNavIds.includes('dashboard') && (
         <AdminDashboardTab
           selectedDay={selectedDay}
           selectedCycleDate={selectedCycleDate}
@@ -872,14 +902,14 @@ export function AdminPortal() {
                   const nextSub = pickNextAllowedApprovalSubTab();
                   if (!nextSub) return;
                   setApprovalsSubTab(nextSub);
-                  setActiveTab('approvals');
+                  selectTab('approvals');
                 }
               : undefined
           }
         />
       )}
 
-      {activeTab === 'hostels' && visibleNavIds.includes('hostels') && (
+      {!deniedTab && activeTab === 'hostels' && visibleNavIds.includes('hostels') && (
         <AdminHostelsTab
           summary={summary}
           users={db.users}
@@ -907,7 +937,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'groups' && visibleNavIds.includes('groups') && (
+      {!deniedTab && activeTab === 'groups' && visibleNavIds.includes('groups') && (
         <AdminGroupsTab
           stayGroups={stayGroups}
           groupMemberships={groupMemberships}
@@ -922,7 +952,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'approvals' && visibleNavIds.includes('approvals') && (
+      {!deniedTab && activeTab === 'approvals' && visibleNavIds.includes('approvals') && (
         <AdminApprovalsTab
           pendingUsers={pendingUsers}
           pendingHostels={pendingHostels}
@@ -951,7 +981,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'riders' && visibleNavIds.includes('riders') && (
+      {!deniedTab && activeTab === 'riders' && visibleNavIds.includes('riders') && (
         <AdminRidersTab
           riderProfiles={riderProfiles}
           auditLogs={riderAuditLogs}
@@ -967,7 +997,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'people' && visibleNavIds.includes('people') && (
+      {!deniedTab && activeTab === 'people' && visibleNavIds.includes('people') && (
         <AdminPeopleTab
           users={db.users}
           hostels={db.hostels}
@@ -979,7 +1009,7 @@ export function AdminPortal() {
             canRevoke
               ? () => {
                   setApprovalsSubTab('deletions');
-                  setActiveTab('approvals');
+                  selectTab('approvals');
                 }
               : undefined
           }
@@ -1007,7 +1037,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'inventory' && visibleNavIds.includes('inventory') && (
+      {!deniedTab && activeTab === 'inventory' && visibleNavIds.includes('inventory') && (
         <AdminInventoryTab
           categories={inventoryCategories}
           items={inventoryItems}
@@ -1072,7 +1102,7 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'admin_management' && isMasterAdmin && (
+      {!deniedTab && activeTab === 'admin_management' && isMasterAdmin && (
         <AdminManagementTab
           accessState={accessState}
           masterOverview={masterOverview}
@@ -1142,15 +1172,41 @@ export function AdminPortal() {
         />
       )}
 
-      {activeTab === 'settings' && visibleNavIds.includes('settings') && (
+      {!deniedTab && activeTab === 'profile' && visibleNavIds.includes('profile') && (
+        <AdminProfileTab
+          adminEmail={adminSession.email}
+          accessState={accessState}
+          masterOverview={masterOverview}
+          modules={permissionModules}
+          isMasterAdmin={isMasterAdmin}
+          liveSupabase={isUsingLiveSupabase()}
+          refreshing={refreshing}
+          hydrating={backend.hydrating}
+          pendingAdminRequestsCount={pendingAdminRequests.length}
+          onRefresh={handleManualRefresh}
+          onOpenAdminManagement={
+            isMasterAdmin ? () => selectTab('admin_management') : undefined
+          }
+          onOpenSettings={isMasterAdmin ? () => selectTab('settings') : undefined}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      {!deniedTab && activeTab === 'settings' && isMasterAdmin && (
         <AdminSettingsTab
           settings={settings}
           currentAdminEmail={adminSession.email}
+          accessState={accessState}
           liveSupabase={isUsingLiveSupabase()}
-          canManage={hasAdminPermission(accessState, 'settings', 'manage')}
+          canManage={canManageSettings(accessState)}
           isMasterAdmin={isMasterAdmin}
+          refreshing={refreshing}
+          hydrating={backend.hydrating}
+          pendingAdminRequestsCount={pendingAdminRequests.length}
+          onRefresh={handleManualRefresh}
+          onSignOut={handleSignOut}
           onOpenAdminManagement={
-            isMasterAdmin ? () => setActiveTab('admin_management') : undefined
+            isMasterAdmin ? () => selectTab('admin_management') : undefined
           }
           onUpdateSettings={(partial, msg) =>
             runAction(() => updateSettings(partial), msg || 'System settings updated')
@@ -1165,7 +1221,11 @@ export function AdminPortal() {
       )}
 
       {navItems.length > 0 ? (
-        <MobileBottomNav items={navItems} activeId={activeTab} onChange={setActiveTab} />
+        <MobileBottomNav
+          items={navItems}
+          activeId={deniedTab ? '' : activeTab}
+          onChange={selectTab}
+        />
       ) : null}
     </div>
   );

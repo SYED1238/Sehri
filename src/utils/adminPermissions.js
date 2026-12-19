@@ -87,16 +87,6 @@ export const ADMIN_PERMISSION_MODULES = Object.freeze([
     supports_approve: false,
     sort_order: 60,
   },
-  {
-    module_key: 'settings',
-    label: 'Settings & Daily Reset',
-    description:
-      'View Ramadan calendar, cutoff, delivery window, reset time and broadcast settings; modify operational settings (never admin roles or Master Admin policy).',
-    supports_view: true,
-    supports_manage: true,
-    supports_approve: false,
-    sort_order: 70,
-  },
 ]);
 
 export const FORBIDDEN_NORMAL_ADMIN_MODULES = Object.freeze([
@@ -104,6 +94,7 @@ export const FORBIDDEN_NORMAL_ADMIN_MODULES = Object.freeze([
   'master_admin',
   'audit_logs',
   'revocation',
+  'settings',
 ]);
 
 export const MODULE_CAPABILITIES = Object.freeze(['view', 'manage', 'approve']);
@@ -242,6 +233,27 @@ export function canManageNormalAdmins(accessState) {
 }
 
 /**
+ * System Settings are accessible exclusively to the three active Master Admins.
+ */
+export function canAccessSettings(accessState) {
+  return canAccessMasterAdminSection(accessState);
+}
+
+export function canManageSettings(accessState) {
+  return canAccessMasterAdminSection(accessState);
+}
+
+export function canAccessAdminProfile(accessState) {
+  if (!accessState?.is_admin) return false;
+  if (canAccessMasterAdminSection(accessState)) return true;
+  if (accessState.admin_role !== ADMIN_ROLES.NORMAL) return false;
+  if (accessState.admin_profile && accessState.admin_profile.status !== 'approved') {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Determines whether the Approvals tab has at least one queue visible to this admin.
  */
 export function getVisibleApprovalSubTabs(accessState) {
@@ -259,6 +271,8 @@ export function getVisibleApprovalSubTabs(accessState) {
 
 /**
  * Computes which Admin Portal navigation tabs should be visible for the signed-in admin.
+ * - Master Admins see operational modules, Admin Management, Profile, and Settings.
+ * - Normal Admins see permitted operational modules and Profile (replacing Settings).
  */
 export function getVisibleAdminNavIds(accessState) {
   const ids = [];
@@ -275,7 +289,8 @@ export function getVisibleAdminNavIds(accessState) {
   if (hasAdminPermission(accessState, 'students', 'view')) ids.push('people');
   if (hasAdminPermission(accessState, 'inventory', 'view')) ids.push('inventory');
   if (canAccessMasterAdminSection(accessState)) ids.push('admin_management');
-  if (hasAdminPermission(accessState, 'settings', 'view')) ids.push('settings');
+  if (canAccessAdminProfile(accessState)) ids.push('profile');
+  if (canAccessSettings(accessState)) ids.push('settings');
   return ids;
 }
 

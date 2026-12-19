@@ -156,7 +156,7 @@ describe('adminPermissions — centralized permission rules & isolation', () => 
       },
     };
     assert.deepEqual(perms.getVisibleApprovalSubTabs(studentApproverOnly), ['users']);
-    assert.deepEqual(perms.getVisibleAdminNavIds(studentApproverOnly), ['approvals', 'riders']);
+    assert.deepEqual(perms.getVisibleAdminNavIds(studentApproverOnly), ['approvals', 'riders', 'profile']);
 
     const primaryMaster = {
       is_admin: true,
@@ -168,8 +168,104 @@ describe('adminPermissions — centralized permission rules & isolation', () => 
     assert.equal(perms.canAccessMasterAdminSection(primaryMaster), true);
     assert.equal(perms.canAppointOrRemoveMasterAdmin(primaryMaster), true);
     assert.equal(perms.canRevokeAccounts(primaryMaster), true);
+    assert.equal(perms.canAccessSettings(primaryMaster), true);
+    assert.equal(perms.canManageSettings(primaryMaster), true);
     assert.equal(perms.getVisibleAdminNavIds(primaryMaster).includes('admin_management'), true);
+    assert.equal(perms.getVisibleAdminNavIds(primaryMaster).includes('profile'), true);
+    assert.equal(perms.getVisibleAdminNavIds(primaryMaster).includes('settings'), true);
     assert.equal(perms.getVisibleApprovalSubTabs(primaryMaster).includes('deletions'), true);
+  });
+
+  test('Settings access is strictly limited to the three Master Admin roles, even if tampered in state', async () => {
+    // Master Admins 1, 2, 3 all retain Settings + Profile + Admin Management
+    for (const [role, pos] of [
+      [perms.ADMIN_ROLES.PRIMARY_MASTER, 1],
+      [perms.ADMIN_ROLES.MASTER, 2],
+      [perms.ADMIN_ROLES.MASTER, 3],
+    ]) {
+      const mState = {
+        is_admin: true,
+        admin_role: role,
+        is_master_admin: true,
+        is_primary_master_admin: pos === 1,
+        master_admin_position: pos,
+      };
+      assert.equal(perms.canAccessSettings(mState), true);
+      assert.equal(perms.canManageSettings(mState), true);
+      assert.equal(perms.hasAdminPermission(mState, 'settings', 'view'), true);
+      assert.equal(perms.hasAdminPermission(mState, 'settings', 'manage'), true);
+      const nav = perms.getVisibleAdminNavIds(mState);
+      assert.ok(nav.includes('settings'));
+      assert.ok(nav.includes('profile'));
+      assert.ok(nav.includes('admin_management'));
+    }
+
+    // Normal Admin with tampered settings grant in state still gets DENIED
+    const tamperedNormal = {
+      is_admin: true,
+      admin_role: perms.ADMIN_ROLES.NORMAL,
+      is_master_admin: false,
+      admin_profile: { status: 'approved' },
+      permissions: {
+        ...perms.createFullOperationalPermissionsMap(),
+        settings: { can_view: true, can_manage: true, can_approve: true },
+      },
+    };
+    assert.equal(perms.canAccessSettings(tamperedNormal), false);
+    assert.equal(perms.canManageSettings(tamperedNormal), false);
+    assert.equal(perms.hasAdminPermission(tamperedNormal, 'settings', 'view'), false);
+    assert.equal(perms.hasAdminPermission(tamperedNormal, 'settings', 'manage'), false);
+    const normalNav = perms.getVisibleAdminNavIds(tamperedNormal);
+    assert.equal(normalNav.includes('settings'), false);
+    assert.equal(normalNav.includes('admin_management'), false);
+    assert.equal(normalNav.includes('profile'), true);
+    assert.equal(normalNav[normalNav.length - 1], 'profile');
+
+    // Assigning settings via normalizePermissionsPayload must throw
+    assert.throws(
+      () => perms.normalizePermissionsPayload({ settings: { can_view: true, can_manage: true } }),
+      /Invalid or forbidden permission module/
+    );
+
+    // Runtime updateSettings authorization checks (no actor, normal admin, additional master, primary master)
+    const inv2 = await dataService.inviteMasterAdmin({
+      position: 2,
+      email: MASTER_2_EMAIL,
+      _localActorEmail: PRIMARY_EMAIL,
+    });
+    await dataService.acceptMasterAdminInvitation({
+      invitationId: inv2.invitation.id,
+      _localEmail: MASTER_2_EMAIL,
+    });
+
+    const req = await dataService.submitAdminRegistration({
+      full_name: 'Settings Test Normal',
+      _localEmail: NORMAL_ADMIN_EMAIL,
+    });
+    await dataService.approveNormalAdmin(req.id, perms.createFullOperationalPermissionsMap(), {
+      _localActorEmail: PRIMARY_EMAIL,
+    });
+
+    await assert.rejects(
+      () => dataService.updateSettings({ buffer_percentage: 25 }),
+      /Only Master Admins/
+    );
+    await assert.rejects(
+      () => dataService.updateSettings({ buffer_percentage: 25 }, { _localActorEmail: NORMAL_ADMIN_EMAIL }),
+      /Only Master Admins/
+    );
+
+    const updatedByMaster2 = await dataService.updateSettings(
+      { buffer_percentage: 12 },
+      { _localActorEmail: MASTER_2_EMAIL }
+    );
+    assert.equal(updatedByMaster2.buffer_percentage, 12);
+
+    const updatedByPrimary = await dataService.updateSettings(
+      { buffer_percentage: 8 },
+      { _localActorEmail: PRIMARY_EMAIL }
+    );
+    assert.equal(updatedByPrimary.buffer_percentage, 8);
   });
 });
 
@@ -397,5 +493,59 @@ describe('SQL migration static security audit (202612190006)', () => {
     assert.doesNotMatch(sql, /USING\s*\(\s*true\s*\)/i);
     assert.doesNotMatch(sql, /WITH\s+CHECK\s*\(\s*true\s*\)/i);
     assert.doesNotMatch(sql, /service_role_key\s*=\s*['"][^'"]+['"]/i);
+  });
+});
+
+describe('Settings Master Admin-only security & control panel visibility (202612190007)', () => {
+  const settingsMigrationPath = path.join(
+    repoRoot,
+    'supabase',
+    'migrations',
+    '202612190007_settings_master_admin_only.sql'
+  );
+  const settingsSql = fs.readFileSync(settingsMigrationPath, 'utf8');
+
+  test('migration locks app_settings RLS and removes settings from Normal Admin permission modules', () => {
+    assert.match(settingsSql, /DELETE\s+FROM\s+public\.admin_permissions\s+WHERE\s+module_key\s*=\s*'settings'/i);
+    assert.match(settingsSql, /DELETE\s+FROM\s+public\.admin_permission_modules\s+WHERE\s+module_key\s*=\s*'settings'/i);
+    assert.match(settingsSql, /'admin_management',\s*'master_admin',\s*'audit_logs',\s*'revocation',\s*'settings'/i);
+    assert.match(
+      settingsSql,
+      /CREATE\s+POLICY\s+settings_select_policy\s+ON\s+public\.app_settings\s+FOR\s+SELECT\s+TO\s+authenticated\s+USING\s*\(\s*\(select\s+private\.is_master_admin\(\)\)\s*\)/i
+    );
+    assert.match(
+      settingsSql,
+      /CREATE\s+POLICY\s+settings_update_policy\s+ON\s+public\.app_settings\s+FOR\s+UPDATE\s+TO\s+authenticated\s+USING\s*\(\s*\(select\s+private\.is_master_admin\(\)\)\s*\)\s+WITH\s+CHECK\s*\(\s*\(select\s+private\.is_master_admin\(\)\)\s*\)/i
+    );
+    assert.match(
+      settingsSql,
+      /REVOKE\s+INSERT,\s*DELETE,\s*TRUNCATE,\s*REFERENCES,\s*TRIGGER\s+ON\s+public\.app_settings\s+FROM\s+anon,\s*authenticated/i
+    );
+    assert.doesNotMatch(settingsSql, /USING\s*\(\s*true\s*\)/i);
+    assert.doesNotMatch(settingsSql, /WITH\s+CHECK\s*\(\s*true\s*\)/i);
+  });
+
+  test('AdminControlPanel is mounted ONLY in AdminProfileTab and AdminSettingsTab (never globally)', () => {
+    const adminPortalSrc = fs.readFileSync(path.join(repoRoot, 'src', 'portals', 'AdminPortal.jsx'), 'utf8');
+    assert.doesNotMatch(adminPortalSrc, /Markaz Coordinator Control/);
+    assert.doesNotMatch(adminPortalSrc, /AdminControlPanel/);
+
+    const adminDir = path.join(repoRoot, 'src', 'portals', 'admin');
+    const filesUsingPanel = fs
+      .readdirSync(adminDir)
+      .filter((name) => name.endsWith('.jsx') && name !== 'AdminControlPanel.jsx')
+      .filter((name) => {
+        const src = fs.readFileSync(path.join(adminDir, name), 'utf8');
+        return /AdminControlPanel|Markaz Coordinator Control/.test(src);
+      })
+      .sort();
+    assert.deepEqual(filesUsingPanel, ['AdminProfileTab.jsx', 'AdminSettingsTab.jsx']);
+
+    const settingsTabSrc = fs.readFileSync(path.join(adminDir, 'AdminSettingsTab.jsx'), 'utf8');
+    assert.match(settingsTabSrc, /if\s*\(\s*!isMasterAdmin\s*\)/);
+
+    const profileTabSrc = fs.readFileSync(path.join(adminDir, 'AdminProfileTab.jsx'), 'utf8');
+    assert.match(profileTabSrc, /FORBIDDEN_NORMAL_ADMIN_MODULES/);
+    assert.match(profileTabSrc, /isMasterAdmin\s*\?\s*onOpenAdminManagement\s*:\s*undefined/);
   });
 });
