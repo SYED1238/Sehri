@@ -29,6 +29,7 @@ import {
   deleteInventoryItem,
   deleteUser,
   dismissDeletionRequest,
+  ensureAdminDayLoaded,
   getDeletionRequests,
   getHostels,
   getInventoryCategories,
@@ -84,6 +85,12 @@ export function AdminPortal() {
   }, [settings.current_ramadan_day]);
 
   useEffect(() => {
+    if (adminSession && isUsingLiveSupabase()) {
+      void ensureAdminDayLoaded(selectedDay);
+    }
+  }, [adminSession?.email, selectedDay]);
+
+  useEffect(() => {
     if (auth.oauthError) {
       showToast(auth.oauthError, { type: 'error' });
       clearOAuthError();
@@ -114,6 +121,7 @@ export function AdminPortal() {
     setRefreshing(true);
     try {
       await manualRefreshData();
+      await ensureAdminDayLoaded(selectedDay);
       showToast('Synced latest approvals, people & kitchen dispatches', { type: 'success' });
     } catch (err) {
       showToast(err?.message || 'Unable to refresh right now.', { type: 'error' });

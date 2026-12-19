@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CalendarDays,
@@ -13,7 +13,10 @@ import {
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
 import { getGregorianDateForRamadanDay } from '../../utils/dateUtils';
-import { getUserCalendarAvailability } from '../../services/dataService';
+import {
+  ensureAdminUserOverridesLoaded,
+  getUserCalendarAvailability,
+} from '../../services/dataService';
 import {
   COMMON_COURSES,
   formatGenderLabel,
@@ -40,6 +43,22 @@ export function AdminPeopleTab({
 
   const [editingUser, setEditingUser] = useState(null);
   const [calendarUser, setCalendarUser] = useState(null);
+  const [loadingUserCalendar, setLoadingUserCalendar] = useState(false);
+
+  useEffect(() => {
+    if (!calendarUser?.id) {
+      setLoadingUserCalendar(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingUserCalendar(true);
+    void ensureAdminUserOverridesLoaded(calendarUser.id).finally(() => {
+      if (!cancelled) setLoadingUserCalendar(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [calendarUser?.id]);
 
   const hostelMap = useMemo(() => new Map(hostels.map((h) => [h.id, h])), [hostels]);
 
@@ -602,13 +621,20 @@ export function AdminPeopleTab({
       >
         {liveCalendarUser ? (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#5C544D]">
-              <Users className="h-4 w-4 text-[#E66B50]" />
-              <span>
-                {liveCalendarUser.role === 'guide'
-                  ? `Guide managing ${liveCalendarUser.people_count} meals`
-                  : 'Individual Student (1 meal)'}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#5C544D]">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#E66B50]" />
+                <span>
+                  {liveCalendarUser.role === 'guide'
+                    ? `Guide managing ${liveCalendarUser.people_count} meals`
+                    : 'Individual Student (1 meal)'}
+                </span>
+              </div>
+              {loadingUserCalendar ? (
+                <span className="text-[11px] font-medium text-[#82786F]">
+                  Loading full 30-day history...
+                </span>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">

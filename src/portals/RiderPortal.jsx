@@ -17,6 +17,7 @@ import {
   Navigation,
   Package,
   Phone,
+  RefreshCw,
   Route,
   Shield,
   Volume2,
@@ -25,7 +26,12 @@ import {
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import { AnnouncementBanner } from '../components/GlassUI';
-import { getReadyDispatchesForRider, isUsingLiveSupabase } from '../services/dataService';
+import {
+  fetchRiderReadyDispatchesRemote,
+  getReadyDispatchesForRider,
+  getStoredRiderSessionPin,
+  isUsingLiveSupabase,
+} from '../services/dataService';
 import { isRiderUnlocked, lockRider, verifyRiderPin } from '../services/authService';
 import {
   buildWhatsAppUrl,
@@ -293,6 +299,7 @@ export function RiderPortal() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [riderOrigin, setRiderOrigin] = useState(null);
   const [locatingGps, setLocatingGps] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [checkedIds, setCheckedIds] = useState(() =>
     riderData ? readLocalChecks(riderData.currentRamadanDay) : []
   );
@@ -367,6 +374,23 @@ export function RiderPortal() {
     return res;
   };
 
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      if (isUsingLiveSupabase()) {
+        const res = await fetchRiderReadyDispatchesRemote(getStoredRiderSessionPin());
+        if (!res.ok) {
+          showToast(res.error || 'Unable to refresh dispatches.', { type: 'error' });
+          return;
+        }
+      }
+      showToast('Checked for latest ready hostels', { type: 'success' });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const handleLock = () => {
     lockRider();
     showToast('Rider Portal locked', { type: 'amber' });
@@ -416,6 +440,19 @@ export function RiderPortal() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={handleManualRefresh}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/8 px-3.5 py-2 text-xs font-semibold text-[#FAF7F1] transition hover:bg-white/14 disabled:opacity-60"
+              title="Refresh ready dispatches"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#F3B34F] ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">{refreshing ? 'Syncing...' : 'Refresh'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}

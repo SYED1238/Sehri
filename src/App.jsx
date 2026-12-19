@@ -47,7 +47,7 @@ class RootErrorBoundary extends Component {
         window.sessionStorage.getItem('markaz_twa_app_android_v1') === '1';
       window.localStorage.removeItem('markaz_sehri_auth_v1');
       Object.keys(window.localStorage).forEach((k) => {
-        if (/^sb-.*-auth-token$/.test(k)) {
+        if (/^sb-.*-auth-token$/.test(k) || k.startsWith('markaz_sehri_cache_v1_')) {
           window.localStorage.removeItem(k);
         }
       });

@@ -105,6 +105,7 @@ export function RecipientPortal() {
   const [resubmitStage, setResubmitStage] = useState(null); // null | 'profile' | 'hostel'
   const [resubmitDraftProfile, setResubmitDraftProfile] = useState(null);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [refreshingDashboard, setRefreshingDashboard] = useState(false);
   const [activeTab, setActiveTab] = useState('calendar');
 
   useEffect(() => {
@@ -291,6 +292,19 @@ export function RecipientPortal() {
       showToast(err?.message || 'Unable to check status right now.', { type: 'error' });
     } finally {
       setRefreshingStatus(false);
+    }
+  };
+
+  const handleRefreshDashboard = async () => {
+    if (refreshingDashboard) return;
+    setRefreshingDashboard(true);
+    try {
+      await manualRefreshData();
+      showToast('Updated today\'s dispatch & calendar status', { type: 'success' });
+    } catch (err) {
+      showToast(err?.message || 'Unable to refresh right now.', { type: 'error' });
+    } finally {
+      setRefreshingDashboard(false);
     }
   };
 
@@ -844,14 +858,30 @@ export function RecipientPortal() {
                 />
               </div>
 
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:hidden"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Sign Out</span>
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+                <button
+                  type="button"
+                  disabled={refreshingDashboard || backend.hydrating}
+                  onClick={handleRefreshDashboard}
+                  aria-label="Refresh status"
+                  title="Refresh dispatch & calendar status"
+                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1] text-[#191817] transition hover:bg-[#EDE5D8] disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[#E66B50] ${
+                      refreshingDashboard || backend.hydrating ? 'animate-spin' : ''
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
             </div>
 
             <h1 className="font-display text-xl font-extrabold tracking-[-0.025em] text-[#191817] sm:text-2xl">
@@ -889,6 +919,21 @@ export function RecipientPortal() {
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={refreshingDashboard || backend.hydrating}
+              onClick={handleRefreshDashboard}
+              title="Refresh dispatch & calendar status"
+              className="fb-btn-cream py-2 text-xs disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#E66B50] ${
+                  refreshingDashboard || backend.hydrating ? 'animate-spin' : ''
+                }`}
+              />
+              <span>{refreshingDashboard ? 'Syncing...' : 'Refresh'}</span>
+            </button>
 
             <button type="button" onClick={handleSignOut} className="fb-btn-cream py-2 text-xs">
               <LogOut className="h-3.5 w-3.5" />

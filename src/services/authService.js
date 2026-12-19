@@ -1,5 +1,7 @@
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
 import {
+  clearDataServiceCaches,
+  clearGoogleOAuthCache,
   deleteUserAndData,
   fetchRiderReadyDispatchesRemote,
   getBackendStatus,
@@ -314,6 +316,7 @@ async function handleSupabaseSessionUpdate(event, session) {
     lastHandledAuthUid = nextUid;
 
     if (!session?.user) {
+      clearDataServiceCaches();
       consumeOAuthTargetPortal();
       cleanOAuthQueryParams();
       if (isUsingLiveSupabase()) {
@@ -558,6 +561,9 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
   if (error) {
     const msg = error.message || 'Google Sign-In failed.';
     const providerDisabled = /not enabled|unsupported provider/i.test(msg);
+    if (providerDisabled) {
+      clearGoogleOAuthCache();
+    }
     return { ok: false, providerDisabled, error: msg };
   }
 
@@ -607,6 +613,7 @@ export function signInWithGoogle({ email, full_name }) {
 }
 
 export async function signOutRecipient() {
+  clearDataServiceCaches();
   if (supabase && liveSupabaseUser) {
     lastHandledAuthUid = null;
     liveSupabaseUser = null;
@@ -663,6 +670,7 @@ export async function deleteMyAccount(userId) {
     await refreshSupabaseData({ authSession: null });
   }
 
+  clearDataServiceCaches({ includePublic: false });
   setStoredRiderSessionPin('');
   if (typeof window !== 'undefined') {
     try {
@@ -795,6 +803,7 @@ export function getActiveAdminSession() {
 }
 
 export async function signOutAdmin() {
+  clearDataServiceCaches();
   if (supabase && liveSupabaseUser) {
     lastHandledAuthUid = null;
     liveSupabaseUser = null;
