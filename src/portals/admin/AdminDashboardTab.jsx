@@ -68,7 +68,7 @@ function formatFullTimestamp(iso) {
  * Touch-friendly swipe-right track paired with an accessible desktop/keyboard button
  * to move a single hostel from Preparing -> Ready to Dispatch.
  */
-function PreparingHostelCard({ row, isInteractive, busy, onSendReady }) {
+function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSendReady }) {
   const {
     hostel,
     parentHostel,
@@ -238,7 +238,7 @@ function PreparingHostelCard({ row, isInteractive, busy, onSendReady }) {
         </div>
       ) : (
         <p className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3.5 py-2 text-center text-[11px] font-semibold text-[#82786F]">
-          Read-only preview — switch to Today to send dispatches
+          {readOnlyMessage || 'Read-only preview — switch to Today to send dispatches'}
         </p>
       )}
     </article>
@@ -253,6 +253,7 @@ export function AdminDashboardTab({
   onSelectCycleDate,
   settings,
   summary,
+  canManage = true,
   onSendHostelToReady,
   onReleaseDispatch,
   onReopenDeliveredDispatch,
@@ -674,7 +675,12 @@ export function AdminDashboardTab({
                 <PreparingHostelCard
                   key={row.hostel.id}
                   row={row}
-                  isInteractive={isToday}
+                  isInteractive={isToday && canManage}
+                  readOnlyMessage={
+                    !canManage
+                      ? 'View-only access — Manage permission required to send dispatches'
+                      : 'Read-only preview — switch to Today to send dispatches'
+                  }
                   busy={busyHostelId === row.hostel.id}
                   onSendReady={handleSendReady}
                 />
@@ -773,7 +779,7 @@ export function AdminDashboardTab({
                             </span>
                           </div>
 
-                          {isToday ? (
+                          {isToday && canManage ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -945,7 +951,7 @@ export function AdminDashboardTab({
                       </div>
                     </div>
 
-                    {isToday ? (
+                    {isToday && canManage ? (
                       <button
                         type="button"
                         onClick={() => {

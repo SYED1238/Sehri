@@ -446,6 +446,7 @@ function RiderAccountStatusScreen({ profile, refreshing, onRefresh, onSignOut })
   const isPending = profile.status === 'pending';
   const isRejected = profile.status === 'rejected';
   const isSuspended = profile.status === 'suspended';
+  const isRevoked = profile.status === 'revoked';
 
   return (
     <div className="mx-auto max-w-lg py-6 sm:py-12">
@@ -454,14 +455,14 @@ function RiderAccountStatusScreen({ profile, refreshing, onRefresh, onSignOut })
           className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full border ${
             isPending
               ? 'border-[#F3B34F]/55 bg-[#F3B34F]/18 text-[#8B5A12]'
-              : isSuspended
+              : isSuspended || isRevoked
                 ? 'border-[#DC2626]/40 bg-[#FEF2F2] text-[#991B1B]'
                 : 'border-[#E66B50]/45 bg-[#FCEAE6] text-[#D4583D]'
           }`}
         >
           {isPending ? (
             <Clock className="h-8 w-8 animate-pulse" />
-          ) : isSuspended ? (
+          ) : isSuspended || isRevoked ? (
             <Ban className="h-8 w-8" />
           ) : (
             <ShieldAlert className="h-8 w-8" />
@@ -470,28 +471,34 @@ function RiderAccountStatusScreen({ profile, refreshing, onRefresh, onSignOut })
 
         <div className="space-y-2">
           <StatusBadge
-            status={profile.status}
+            status={isRevoked ? 'rejected' : profile.status}
             label={
               isPending
                 ? 'Waiting for Admin Approval'
-                : isSuspended
-                  ? 'Account Suspended'
-                  : 'Registration Rejected'
+                : isRevoked
+                  ? 'Account Revoked'
+                  : isSuspended
+                    ? 'Account Suspended'
+                    : 'Registration Rejected'
             }
           />
           <h1 className="font-display text-2xl font-extrabold tracking-[-0.025em] text-[#191817]">
             {isPending
               ? 'Registration Submitted'
-              : isSuspended
-                ? 'Rider Access Suspended'
-                : 'Rider Access Denied'}
+              : isRevoked
+                ? 'Rider Access Revoked'
+                : isSuspended
+                  ? 'Rider Access Suspended'
+                  : 'Rider Access Denied'}
           </h1>
           <p className="mx-auto max-w-md text-sm leading-relaxed text-[#5C544D]">
             {isPending
               ? 'Your rider registration has been submitted successfully. Your account is waiting for Admin approval. You will be able to access rider dispatches once your registration has been approved.'
-              : isSuspended
-                ? 'Your operational Rider Portal access has been suspended by a Markaz Admin. Please contact the coordinator if you believe this is a mistake.'
-                : 'Your rider registration was not approved by the Markaz Admin team. Please contact the coordinator for assistance.'}
+              : isRevoked
+                ? 'Your Rider Portal access has been revoked by a Markaz Master Admin. Historical delivery records remain preserved. Only a Master Admin can reinstate this account.'
+                : isSuspended
+                  ? 'Your operational Rider Portal access has been suspended by a Markaz Master Admin. Please contact the coordinator if you believe this is a mistake.'
+                  : 'Your rider registration was not approved by the Markaz Admin team. Please contact the coordinator for assistance.'}
           </p>
         </div>
 
@@ -507,7 +514,7 @@ function RiderAccountStatusScreen({ profile, refreshing, onRefresh, onSignOut })
             <span className="font-semibold text-[#5C544D]">Mobile</span>
             <span className="font-bold text-[#191817] tabular-nums">{profile.mobile_number}</span>
           </div>
-          {(isRejected || isSuspended) && profile.status_reason ? (
+          {(isRejected || isSuspended || isRevoked) && profile.status_reason ? (
             <div className="rounded-xl border border-[#E66B50]/35 bg-[#FCEAE6] px-3 py-2 text-[11px] font-semibold text-[#9E3520]">
               Coordinator Note: {profile.status_reason}
             </div>

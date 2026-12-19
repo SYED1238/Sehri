@@ -57,6 +57,7 @@ export function AdminApprovalsTab({
   stayGroups = [],
   allHostels,
   allUsers,
+  allowedSubTabs = ['users', 'places', 'groups', 'joins', 'deletions'],
   requestedSubTab = null,
   onSubTabChange,
   onApproveUser,
@@ -72,18 +73,19 @@ export function AdminApprovalsTab({
   onApproveAndPurgeDeletion,
   onDismissDeletionRequest,
 }) {
+  const allowedSet = new Set(allowedSubTabs || []);
   const defaultSubTab =
-    pendingUsers.length > 0
+    allowedSet.has('users') && pendingUsers.length > 0
       ? 'users'
-      : pendingHostels.length > 0
+      : allowedSet.has('places') && pendingHostels.length > 0
         ? 'places'
-        : pendingGroups.length > 0
+        : allowedSet.has('groups') && pendingGroups.length > 0
           ? 'groups'
-          : pendingJoinRequests.length > 0
+          : allowedSet.has('joins') && pendingJoinRequests.length > 0
             ? 'joins'
-            : pendingDeletionRequests.length > 0
+            : allowedSet.has('deletions') && pendingDeletionRequests.length > 0
               ? 'deletions'
-              : 'users';
+              : (allowedSubTabs?.[0] || 'users');
 
   const [internalSubTab, setInternalSubTab] = useState(defaultSubTab);
   const [selectedIds, setSelectedIds] = useState([]);
@@ -94,12 +96,13 @@ export function AdminApprovalsTab({
   const [rejectError, setRejectError] = useState('');
 
   useEffect(() => {
-    if (requestedSubTab) {
+    if (requestedSubTab && allowedSet.has(requestedSubTab)) {
       setInternalSubTab(requestedSubTab);
     }
   }, [requestedSubTab]);
 
-  const subTab = requestedSubTab || internalSubTab;
+  const rawSubTab = requestedSubTab || internalSubTab;
+  const subTab = allowedSet.has(rawSubTab) ? rawSubTab : (allowedSubTabs?.[0] || 'users');
   const setSubTab = (nextTab) => {
     setInternalSubTab(nextTab);
     onSubTabChange?.(nextTab);
@@ -219,7 +222,7 @@ export function AdminApprovalsTab({
           ? 'bg-[#DC2626] text-white'
           : 'bg-[#DFD5C5] text-[#5C544D]',
     },
-  ];
+  ].filter((t) => allowedSet.has(t.id));
 
   return (
     <div className="space-y-4">

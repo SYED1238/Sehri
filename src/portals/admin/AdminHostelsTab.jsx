@@ -38,6 +38,7 @@ const EMPTY_FORM = {
 export function AdminHostelsTab({
   summary,
   users,
+  canManage = true,
   onCreateHostel,
   onUpdateHostel,
   onDeleteHostel,
@@ -226,10 +227,12 @@ export function AdminHostelsTab({
             </p>
           </div>
 
-          <button type="button" onClick={() => openAddModal(null)} className="fb-btn-coral text-xs">
-            <Plus className="h-4 w-4" />
-            <span>Add Hostel / Location</span>
-          </button>
+          {canManage ? (
+            <button type="button" onClick={() => openAddModal(null)} className="fb-btn-coral text-xs">
+              <Plus className="h-4 w-4" />
+              <span>Add Hostel / Location</span>
+            </button>
+          ) : null}
         </div>
 
         <HostelsOverviewMap
@@ -247,7 +250,7 @@ export function AdminHostelsTab({
           showDirectionsLink
         />
 
-        {tappedSpot ? (
+        {tappedSpot && canManage ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[#E66B50]/45 bg-[#FFF4F1] px-4 py-2.5 text-xs">
             <div className="flex items-center gap-2 font-semibold text-[#191817]">
               <MapPin className="h-4 w-4 shrink-0 text-[#E66B50]" />
@@ -379,7 +382,7 @@ export function AdminHostelsTab({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!isSub && !isPrivateGroup ? (
+                  {canManage && !isSub && !isPrivateGroup ? (
                     <button
                       type="button"
                       onClick={() => openAddModal(hostel)}
@@ -412,31 +415,35 @@ export function AdminHostelsTab({
                     <ExternalLink className="h-3 w-3" />
                   </a>
 
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(hostel)}
-                    className="fb-btn-cream min-h-[36px] px-3.5 py-1.5 text-xs"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    <span>Edit</span>
-                  </button>
-                  {isPrivateGroup ? (
-                    <span
-                      className="inline-flex min-h-[36px] items-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 text-[10px] font-bold text-[#82786F]"
-                      title="Private Group locations preserve history — manage via Groups tab (Suspend)."
-                    >
-                      Protected
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget({ hostel, assignedCount })}
-                      className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
-                      aria-label={`Delete ${hostel.name}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                  {canManage ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(hostel)}
+                        className="fb-btn-cream min-h-[36px] px-3.5 py-1.5 text-xs"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      {isPrivateGroup ? (
+                        <span
+                          className="inline-flex min-h-[36px] items-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 text-[10px] font-bold text-[#82786F]"
+                          title="Private Group locations preserve history — manage via Groups tab (Suspend)."
+                        >
+                          Protected
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget({ hostel, assignedCount })}
+                          className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
+                          aria-label={`Delete ${hostel.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </>
+                  ) : null}
                 </div>
               </div>
             </div>

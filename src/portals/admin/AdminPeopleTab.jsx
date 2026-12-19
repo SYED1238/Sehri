@@ -1,17 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   Building2,
   CalendarDays,
   Edit3,
   GraduationCap,
   Mail,
   Phone,
+  RotateCcw,
   Search,
   ShieldAlert,
   Trash2,
   Users,
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
+import { AccountRevokeModal } from './AccountRevokeModal';
 import { getGregorianDateForRamadanDay } from '../../utils/dateUtils';
 import {
   ensureAdminUserOverridesLoaded,
@@ -30,9 +33,12 @@ export function AdminPeopleTab({
   hostels,
   settings,
   pendingDeletionCount = 0,
+  canManage = true,
+  canRevoke = false,
   onOpenDeletionQueue,
   onUpdateUser,
-  onDeleteUser,
+  onRevokeUser,
+  onReinstateUser,
   onSetUserDayAvailability,
 }) {
   const [search, setSearch] = useState('');
@@ -44,6 +50,8 @@ export function AdminPeopleTab({
   const [editingUser, setEditingUser] = useState(null);
   const [calendarUser, setCalendarUser] = useState(null);
   const [loadingUserCalendar, setLoadingUserCalendar] = useState(false);
+  const [revokeState, setRevokeState] = useState(null); // { action: 'revoke'|'reinstate', user }
+  const [revokeBusy, setRevokeBusy] = useState(false);
 
   useEffect(() => {
     if (!calendarUser?.id) {
@@ -116,9 +124,21 @@ export function AdminPeopleTab({
       role: editingUser.role,
       people_count: editingUser.role === 'guide' ? Number(editingUser.people_count) || 1 : 1,
       hostel_id: editingUser.hostel_id || null,
-      status: editingUser.status,
     });
     setEditingUser(null);
+  };
+
+  const handleConfirmRevoke = async ({ targetId, reason }) => {
+    setRevokeBusy(true);
+    try {
+      const ok =
+        revokeState?.action === 'reinstate'
+          ? await onReinstateUser?.(targetId, reason)
+          : await onRevokeUser?.(targetId, reason);
+      if (ok !== false) setRevokeState(null);
+    } finally {
+      setRevokeBusy(false);
+    }
   };
 
   const liveCalendarUser = calendarUser
@@ -202,12 +222,13 @@ export function AdminPeopleTab({
             <option value="approved">Approved</option>
             <option value="pending">Pending</option>
             <option value="rejected">Rejected</option>
+            <option value="revoked">Revoked</option>
           </select>
         </div>
       </div>
 
       {/* Directory List */}
-      {pendingDeletionCount > 0 && onOpenDeletionQueue ? (
+      {canRevoke && pendingDeletionCount > 0 && onOpenDeletionQueue ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-[#DC2626]/30 bg-[#FEF2F2] px-4 py-3 text-xs text-[#7F1D1D]">
           <div className="flex items-center gap-2.5">
             <ShieldAlert className="h-4 w-4 shrink-0 text-[#DC2626]" />
@@ -302,38 +323,48 @@ export function AdminPeopleTab({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-[#DFD5C5]/75 pt-3 md:shrink-0 md:border-t-0 md:pt-0">
-                  <button
-                    type="button"
-                    onClick={() => setCalendarUser(u)}
-                    className="fb-btn-charcoal min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
-                  >
-                    <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#F3B34F]" />
-                    <span>Availability</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingUser({ ...u })}
-                    className="fb-btn-cream min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
-                  >
-                    <Edit3 className="h-3.5 w-3.5 shrink-0" />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (
-                        typeof window !== 'undefined' &&
-                        !window.confirm(`Permanently remove ${u.full_name} and all their availability records?`)
-                      ) {
-                        return;
-                      }
-                      onDeleteUser(u);
-                    }}
-                    className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
-                    aria-label={`Remove ${u.full_name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {canManage ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setCalendarUser(u)}
+                        className="fb-btn-charcoal min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
+                      >
+                        <CalendarDays className="h-3.5 w-3.5 shrink-0 text-[#F3B34F]" />
+                        <span>Availability</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingUser({ ...u })}
+                        className="fb-btn-cream min-h-[38px] flex-1 px-3.5 py-1.5 text-xs md:flex-initial"
+                      >
+                        <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Edit</span>
+                      </button>
+                    </>
+                  ) : null}
+                  {canRevoke ? (
+                    u.status === 'revoked' ? (
+                      <button
+                        type="button"
+                        onClick={() => setRevokeState({ action: 'reinstate', user: u })}
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-3.5 py-1.5 text-xs font-bold text-[#17593A] transition hover:bg-[#17593A] hover:text-white"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Reinstate</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setRevokeState({ action: 'revoke', user: u })}
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-full border border-[#DC2626]/40 bg-[#FEF2F2] px-3.5 py-1.5 text-xs font-bold text-[#991B1B] transition hover:bg-[#DC2626] hover:text-white"
+                        aria-label={`Revoke ${u.full_name}`}
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>Revoke</span>
+                      </button>
+                    )
+                  ) : null}
                 </div>
               </div>
             );
@@ -373,16 +404,15 @@ export function AdminPeopleTab({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-bold text-[#24211E]">Status</label>
-                <select
-                  value={editingUser.status}
-                  onChange={(e) => setEditingUser((u) => ({ ...u, status: e.target.value }))}
-                  className="fb-input font-semibold"
-                >
-                  <option value="approved">Approved</option>
-                  <option value="pending">Pending</option>
-                  <option value="rejected">Rejected</option>
-                </select>
+                <label className="mb-1 block text-xs font-bold text-[#24211E]">Account Status</label>
+                <div className="flex min-h-[44px] items-center rounded-2xl border border-[#DFD5C5] bg-[#F5F0E7] px-3.5">
+                  <StatusBadge status={editingUser.status} />
+                </div>
+                <p className="mt-0.5 text-[10px] font-medium text-[#82786F]">
+                  {canRevoke
+                    ? 'Use Approvals or Revoke / Reinstate actions to change account status.'
+                    : 'Status changes & account revocation require Master Admin authority.'}
+                </p>
               </div>
             </div>
 
@@ -671,6 +701,26 @@ export function AdminPeopleTab({
           </div>
         ) : null}
       </GlassModal>
+
+      <AccountRevokeModal
+        open={Boolean(revokeState)}
+        action={revokeState?.action || 'revoke'}
+        targetType="student"
+        target={
+          revokeState?.user
+            ? {
+                id: revokeState.user.id,
+                name: revokeState.user.full_name,
+                email: revokeState.user.email,
+                status: revokeState.user.status,
+                subtitle: `${revokeState.user.role === 'guide' ? `Guide (${revokeState.user.people_count} meals)` : 'Student (1 meal)'} • ${hostelMap.get(revokeState.user.hostel_id)?.name || 'Unassigned'}`,
+              }
+            : null
+        }
+        busy={revokeBusy}
+        onClose={() => setRevokeState(null)}
+        onConfirm={handleConfirmRevoke}
+      />
     </div>
   );
 }

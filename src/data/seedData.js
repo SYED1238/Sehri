@@ -700,6 +700,7 @@ export function createInitialSeedData() {
     dispatch_reset_time: '06:00',
     buffer_percentage: 5,
     authorized_admin_emails: ['admin@markaz.org'],
+    master_admin_invite_expiry_hours: 168,
     announcement: '',
     enable_android_browser_gate: false,
     play_store_url: 'https://play.google.com/store/apps/details?id=com.markaz.sehri',
@@ -806,6 +807,43 @@ export function createInitialSeedData() {
     },
   ];
 
+  const master_admin_appointments = [
+    {
+      position: 1,
+      is_primary: true,
+      user_id: 'demo-primary-master-uid',
+      email: 'admin@markaz.org',
+      full_name: 'Primary Coordinator (Demo)',
+      profile_photo_url: '',
+      status: 'active',
+      appointed_by_user_id: 'demo-primary-master-uid',
+      appointed_by_email: 'system_seed',
+      appointed_at: createdBase,
+    },
+  ];
+
+  const master_admin_invitations = [];
+  const admin_profiles = [];
+  const admin_permissions = [];
+  const admin_audit_logs = [
+    {
+      id: 'aaud-seed-1',
+      actor_user_id: 'demo-primary-master-uid',
+      actor_email: 'admin@markaz.org',
+      actor_role: 'system',
+      target_type: 'master_admin',
+      target_id: '1',
+      target_user_id: 'demo-primary-master-uid',
+      target_email: 'admin@markaz.org',
+      action: 'primary_master_admin_preserved',
+      previous_state: null,
+      new_state: { position: 1, is_primary: true, status: 'active' },
+      reason: 'Local demo seed initialized with Primary Master Admin.',
+      metadata: { demo: true },
+      created_at: createdBase,
+    },
+  ];
+
   return {
     hostels,
     users: enrichedUsers,
@@ -815,6 +853,11 @@ export function createInitialSeedData() {
     rider_status_audit_logs: [],
     dispatch_audit_logs: [],
     dispatch_cycle_resets: [],
+    master_admin_appointments,
+    master_admin_invitations,
+    admin_profiles,
+    admin_permissions,
+    admin_audit_logs,
     app_settings,
     deletion_requests,
     inventory_categories,

@@ -25,6 +25,7 @@ export function AdminGroupsTab({
   groupMemberships = [],
   allHostels = [],
   allUsers = [],
+  canManage = true,
   onSuspendGroup,
   onReinstateGroup,
   onRemoveMember,
@@ -246,7 +247,7 @@ export function AdminGroupsTab({
                         </a>
                       </>
                     ) : null}
-                    {isApproved ? (
+                    {isApproved && canManage ? (
                       <button
                         type="button"
                         disabled={busyId === group.id}
@@ -260,7 +261,7 @@ export function AdminGroupsTab({
                         <span>Suspend</span>
                       </button>
                     ) : null}
-                    {isSuspended ? (
+                    {isSuspended && canManage ? (
                       <button
                         type="button"
                         disabled={busyId === group.id}
@@ -368,58 +369,60 @@ export function AdminGroupsTab({
                                 ) : null}
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-1">
-                                {!isLeader ? (
+                              {canManage ? (
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {!isLeader ? (
+                                    <button
+                                      type="button"
+                                      disabled={busyId === `${group.id}:${mem.user_id}`}
+                                      onClick={async () => {
+                                        if (
+                                          typeof window !== 'undefined' &&
+                                          !window.confirm(
+                                            `Transfer leadership of "${group.group_name}" to ${memberUser?.full_name || 'this member'}?`
+                                          )
+                                        ) {
+                                          return;
+                                        }
+                                        setBusyId(`${group.id}:${mem.user_id}`);
+                                        try {
+                                          await onTransferLeadership?.(group, mem.user_id);
+                                        } finally {
+                                          setBusyId('');
+                                        }
+                                      }}
+                                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 text-[10px] font-bold text-[#191817] hover:border-[#E66B50]"
+                                      title="Transfer group leadership"
+                                    >
+                                      <Crown className="h-3 w-3 text-[#D9822B]" />
+                                      <span className="hidden sm:inline">Leader</span>
+                                    </button>
+                                  ) : null}
                                   <button
                                     type="button"
                                     disabled={busyId === `${group.id}:${mem.user_id}`}
                                     onClick={async () => {
-                                      if (
-                                        typeof window !== 'undefined' &&
-                                        !window.confirm(
-                                          `Transfer leadership of "${group.group_name}" to ${memberUser?.full_name || 'this member'}?`
-                                        )
-                                      ) {
+                                      const warn = isLeader
+                                        ? `Remove LEADER ${memberUser?.full_name || ''} from "${group.group_name}"? Their account will become unassigned and the group will have no leader until reassigned.`
+                                        : `Remove ${memberUser?.full_name || 'this member'} from "${group.group_name}"? Their account will become unassigned.`;
+                                      if (typeof window !== 'undefined' && !window.confirm(warn)) {
                                         return;
                                       }
                                       setBusyId(`${group.id}:${mem.user_id}`);
                                       try {
-                                        await onTransferLeadership?.(group, mem.user_id);
+                                        await onRemoveMember?.(group, mem.user_id);
                                       } finally {
                                         setBusyId('');
                                       }
                                     }}
-                                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 text-[10px] font-bold text-[#191817] hover:border-[#E66B50]"
-                                    title="Transfer group leadership"
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#DC2626] hover:text-white"
+                                    title="Remove member"
+                                    aria-label={`Remove ${memberUser?.full_name || 'member'}`}
                                   >
-                                    <Crown className="h-3 w-3 text-[#D9822B]" />
-                                    <span className="hidden sm:inline">Leader</span>
+                                    <UserMinus className="h-3.5 w-3.5" />
                                   </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  disabled={busyId === `${group.id}:${mem.user_id}`}
-                                  onClick={async () => {
-                                    const warn = isLeader
-                                      ? `Remove LEADER ${memberUser?.full_name || ''} from "${group.group_name}"? Their account will become unassigned and the group will have no leader until reassigned.`
-                                      : `Remove ${memberUser?.full_name || 'this member'} from "${group.group_name}"? Their account will become unassigned.`;
-                                    if (typeof window !== 'undefined' && !window.confirm(warn)) {
-                                      return;
-                                    }
-                                    setBusyId(`${group.id}:${mem.user_id}`);
-                                    try {
-                                      await onRemoveMember?.(group, mem.user_id);
-                                    } finally {
-                                      setBusyId('');
-                                    }
-                                  }}
-                                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#DC2626] hover:text-white"
-                                  title="Remove member"
-                                  aria-label={`Remove ${memberUser?.full_name || 'member'}`}
-                                >
-                                  <UserMinus className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })}

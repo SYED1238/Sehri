@@ -925,7 +925,46 @@ export function RecipientPortal() {
     );
   }
 
-  // 4. REJECTED STATE
+  // 4. REVOKED STATE (Exclusive Master Admin revocation — cannot self-resubmit)
+  if (userRecord.status === 'revoked') {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 pb-16">
+        <div className="glass-card rounded-[32px] p-6 sm:p-10 text-center space-y-5">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-[#DC2626]/40 bg-[#FEF2F2] text-[#DC2626]">
+            <ShieldAlert className="h-8 w-8" />
+          </div>
+          <div className="space-y-2">
+            <StatusBadge status="rejected" label="Account Revoked" />
+            <h2 className="font-display text-2xl font-extrabold tracking-[-0.025em] text-[#191817]">
+              Your Account Access Has Been Revoked
+            </h2>
+            <p className="mx-auto max-w-md text-sm leading-relaxed text-[#5C544D]">
+              A Markaz Master Admin has revoked operational access for this account. Your
+              historical records remain preserved. Only a Master Admin can reinstate access.
+            </p>
+            {userRecord.revocation_reason ? (
+              <div className="mx-auto max-w-md rounded-[18px] border border-[#DC2626]/30 bg-[#FEF2F2] px-4 py-3 text-left text-xs font-semibold text-[#7F1D1D]">
+                <span className="block text-[10px] font-extrabold tracking-[0.08em] uppercase">
+                  Revocation Reason
+                </span>
+                <span className="mt-0.5 block leading-relaxed">
+                  {userRecord.revocation_reason}
+                </span>
+              </div>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button type="button" onClick={handleSignOut} className="fb-btn-cream">
+              <LogOut className="h-4 w-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 5. REJECTED STATE
   if (userRecord.status === 'rejected') {
     return (
       <div className="mx-auto max-w-2xl space-y-4 pb-16">

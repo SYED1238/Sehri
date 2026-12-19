@@ -17,6 +17,18 @@ import {
   validateExactLocationPin,
   isValidGroupCode,
 } from '../utils/hostelUtils.js';
+import {
+  ADMIN_PERMISSION_MODULES,
+  ADMIN_ROLES,
+  canAccessMasterAdminSection,
+  canAppointOrRemoveMasterAdmin,
+  canRevokeAccounts,
+  createEmptyPermissionsMap,
+  createFullOperationalPermissionsMap,
+  hasAdminPermission,
+  hasAnyPermission,
+  normalizePermissionsPayload,
+} from '../utils/adminPermissions.js';
 
 const STORAGE_KEY = 'markaz_sehri_db_v1';
 const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
@@ -53,18 +65,43 @@ const STRUCTURED_PROFILE_FIELDS = [
   'academic_level',
   'profession',
 ];
-const USER_COLUMNS = `${LEGACY_USER_COLUMNS},${STRUCTURED_PROFILE_FIELDS.join(',')}`;
+const REVOCATION_USER_FIELDS = [
+  'revoked_at',
+  'revoked_by_user_id',
+  'revocation_reason',
+  'reinstated_at',
+  'reinstated_by_user_id',
+];
+const USER_COLUMNS = `${LEGACY_USER_COLUMNS},${STRUCTURED_PROFILE_FIELDS.join(',')},${REVOCATION_USER_FIELDS.join(',')}`;
 const OVERRIDE_COLUMNS = 'id,user_id,ramadan_day,is_available,requested_count';
 const DISPATCH_COLUMNS =
   'id,ramadan_day,cycle_date,cycle_started_at,cycle_closed_at,hostel_id,status,marked_ready_at,claimed_at,delivered_at,completed_at,snapshot_locked_at,assigned_rider_id,assigned_rider_profile_id,meal_count_snapshot';
 const RIDER_PROFILE_COLUMNS =
-  'id,user_id,full_name,email,mobile_number,profile_photo_url,address,status,status_reason,registered_at,approved_at,approved_by,rejected_at,suspended_at,updated_at';
+  'id,user_id,full_name,email,mobile_number,profile_photo_url,address,status,status_reason,registered_at,approved_at,approved_by,rejected_at,suspended_at,revoked_at,revoked_by_user_id,reinstated_at,reinstated_by_user_id,updated_at';
 const RIDER_AUDIT_COLUMNS =
   'id,rider_profile_id,rider_user_id,previous_status,new_status,reason,acted_by_user_id,acted_by_email,created_at';
 const DISPATCH_AUDIT_COLUMNS =
   'id,dispatch_id,ramadan_day,cycle_date,hostel_id,event_type,previous_status,new_status,previous_rider_id,new_rider_id,meal_count_snapshot,actor_user_id,actor_role,reason,created_at';
 const ADMIN_SETTINGS_COLUMNS =
-  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,delivery_start_time,dispatch_reset_time,buffer_percentage,authorized_admin_emails,announcement,enable_android_browser_gate,play_store_url';
+  'id,ramadan_start_date,current_ramadan_day,daily_cutoff_time,delivery_start_time,dispatch_reset_time,buffer_percentage,authorized_admin_emails,master_admin_invite_expiry_hours,announcement,enable_android_browser_gate,play_store_url';
+const ADMIN_PROFILE_COLUMNS =
+  'id,user_id,email,full_name,mobile_number,profile_photo_url,notes,status,status_reason,registered_at,approved_at,approved_by_user_id,approved_by_email,rejected_at,rejected_by_user_id,revoked_at,revoked_by_user_id,reinstated_at,reinstated_by_user_id,updated_at';
+const ADMIN_PERMISSION_COLUMNS =
+  'admin_profile_id,module_key,can_view,can_manage,can_approve,granted_by_user_id,granted_by_email,updated_at';
+const ADMIN_AUDIT_COLUMNS =
+  'id,actor_user_id,actor_email,actor_role,target_type,target_id,target_user_id,target_email,action,previous_state,new_state,reason,metadata,created_at';
+const EMPTY_ADMIN_ACCESS = {
+  is_authenticated: false,
+  is_admin: false,
+  admin_role: null,
+  is_master_admin: false,
+  is_primary_master_admin: false,
+  master_admin_position: null,
+  permissions: {},
+  modules: ADMIN_PERMISSION_MODULES,
+  admin_profile: null,
+  pending_master_invite: null,
+};
 const DELETION_REQUEST_COLUMNS =
   'id,email,phone,status,requested_at,processed_at,processed_by,purged_user_found';
 const INVENTORY_CATEGORY_COLUMNS = 'id,name,created_at';
@@ -95,6 +132,7 @@ let broadcastChannel = null;
 let realtimeChannel = null;
 let realtimeOpsChannel = null;
 let realtimeAdminOpsChannel = null;
+let realtimeMasterAdminChannel = null;
 let realtimeRiderStatusChannel = null;
 let realtimeStudentHostelChannel = null;
 let realtimeScopeKey = '';
@@ -305,6 +343,11 @@ let remoteCache = {
   rider_profiles: [],
   rider_status_audit_logs: [],
   dispatch_audit_logs: [],
+  admin_profiles: [],
+  admin_permissions: [],
+  admin_audit_logs: [],
+  masterAdminOverview: null,
+  adminAccess: { ...EMPTY_ADMIN_ACCESS },
   cycleHistory: [],
   dispatchCycleInfo: {
     currentRamadanDay: 14,
@@ -733,6 +776,33 @@ function readLocalDb() {
       parsed.dispatch_cycle_resets = [];
       migrated = true;
     }
+    if (!Array.isArray(parsed.master_admin_appointments)) {
+      parsed.master_admin_appointments = seedData.master_admin_appointments || [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.master_admin_invitations)) {
+      parsed.master_admin_invitations = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.admin_profiles)) {
+      parsed.admin_profiles = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.admin_permissions)) {
+      parsed.admin_permissions = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.admin_audit_logs)) {
+      parsed.admin_audit_logs = seedData.admin_audit_logs || [];
+      migrated = true;
+    }
+    if (parsed.app_settings.master_admin_invite_expiry_hours === undefined) {
+      parsed.app_settings = {
+        ...parsed.app_settings,
+        master_admin_invite_expiry_hours: 168,
+      };
+      migrated = true;
+    }
     if ('rider_pin' in parsed.app_settings) {
       delete parsed.app_settings.rider_pin;
       migrated = true;
@@ -903,12 +973,14 @@ export function teardownRealtimeSubscriptions() {
     realtimeChannel,
     realtimeOpsChannel,
     realtimeAdminOpsChannel,
+    realtimeMasterAdminChannel,
     realtimeRiderStatusChannel,
     realtimeStudentHostelChannel,
   ];
   realtimeChannel = null;
   realtimeOpsChannel = null;
   realtimeAdminOpsChannel = null;
+  realtimeMasterAdminChannel = null;
   realtimeRiderStatusChannel = null;
   realtimeStudentHostelChannel = null;
   channels.forEach((ch) => {
@@ -984,6 +1056,51 @@ async function flushScopedRealtimeSync() {
       const dispRes = await supabase.rpc('get_my_hostel_dispatch_status');
       if (!dispRes.error && dispRes.data) {
         nextCache.daily_dispatches = [dispRes.data];
+        changed = true;
+      }
+    }
+
+    if (scopes.has('master_admin_ops') && canAccessMasterAdminSection(nextCache.adminAccess)) {
+      const [overviewRes, profilesRes, permsRes, auditRes, accessRes] = await Promise.all([
+        supabase.rpc('get_master_admin_overview'),
+        supabase
+          .from('admin_profiles')
+          .select(ADMIN_PROFILE_COLUMNS)
+          .order('registered_at', { ascending: false })
+          .limit(500),
+        supabase.from('admin_permissions').select(ADMIN_PERMISSION_COLUMNS).limit(5000),
+        supabase
+          .from('admin_audit_logs')
+          .select(ADMIN_AUDIT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase.rpc('get_my_admin_access_state'),
+      ]);
+      if (!overviewRes.error && overviewRes.data) {
+        nextCache.masterAdminOverview = overviewRes.data;
+        changed = true;
+      }
+      if (!profilesRes.error && Array.isArray(profilesRes.data)) {
+        nextCache.admin_profiles = profilesRes.data;
+        changed = true;
+      }
+      if (!permsRes.error && Array.isArray(permsRes.data)) {
+        nextCache.admin_permissions = permsRes.data;
+        changed = true;
+      }
+      if (!auditRes.error && Array.isArray(auditRes.data)) {
+        nextCache.admin_audit_logs = auditRes.data;
+        changed = true;
+      }
+      if (!accessRes.error && accessRes.data) {
+        nextCache.adminAccess = {
+          ...EMPTY_ADMIN_ACCESS,
+          ...accessRes.data,
+          modules: Array.isArray(accessRes.data.modules) && accessRes.data.modules.length > 0
+            ? accessRes.data.modules
+            : ADMIN_PERMISSION_MODULES,
+        };
+        nextCache.isAdminVerified = Boolean(accessRes.data.is_admin);
         changed = true;
       }
     }
@@ -1208,6 +1325,7 @@ function syncRealtimeSubscriptions() {
 
   const authUid = remoteCache.currentAuthUserId || '';
   const isAdmin = Boolean(remoteCache.isAdminVerified);
+  const isMasterAdmin = canAccessMasterAdminSection(remoteCache.adminAccess);
   const riderStatus = remoteCache.myRiderProfile?.status || '';
   const isApprovedRider = Boolean(authUid && riderStatus === 'approved');
   const linkedStudent = remoteCache.users?.[0] || null;
@@ -1230,12 +1348,18 @@ function syncRealtimeSubscriptions() {
   const nextScopeKey = JSON.stringify({
     authUid,
     isAdmin,
+    isMasterAdmin,
     riderStatus,
     studentHostelId,
   });
   if (
     realtimeScopeKey === nextScopeKey &&
-    (realtimeChannel || realtimeOpsChannel || realtimeAdminOpsChannel || realtimeRiderStatusChannel || realtimeStudentHostelChannel)
+    (realtimeChannel ||
+      realtimeOpsChannel ||
+      realtimeAdminOpsChannel ||
+      realtimeMasterAdminChannel ||
+      realtimeRiderStatusChannel ||
+      realtimeStudentHostelChannel)
   ) {
     return;
   }
@@ -1296,6 +1420,15 @@ function syncRealtimeSubscriptions() {
         scheduleRealtimeSync('admin_riders');
       })
       .subscribe();
+
+    if (isMasterAdmin) {
+      realtimeMasterAdminChannel = supabase
+        .channel('markaz-master-admin-ops', { config: { private: true } })
+        .on('broadcast', { event: 'master_admin_changed' }, () => {
+          scheduleRealtimeSync('master_admin_ops');
+        })
+        .subscribe();
+    }
   } else if (isApprovedRider) {
     realtimeOpsChannel = supabase
       .channel('markaz-dispatch-ops', { config: { private: true } })
@@ -1332,6 +1465,7 @@ function ensureVisibilityListener() {
         (realtimeChannel ||
           realtimeOpsChannel ||
           realtimeAdminOpsChannel ||
+          realtimeMasterAdminChannel ||
           realtimeRiderStatusChannel ||
           realtimeStudentHostelChannel) &&
         !realtimeHiddenDisconnectTimer
@@ -1522,6 +1656,11 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         rider_profiles: [],
         rider_status_audit_logs: [],
         dispatch_audit_logs: [],
+        admin_profiles: [],
+        admin_permissions: [],
+        admin_audit_logs: [],
+        masterAdminOverview: null,
+        adminAccess: { ...EMPTY_ADMIN_ACCESS },
         cycleHistory: [],
         myRiderAuthMeta: null,
         myRiderProfile: null,
@@ -1559,10 +1698,12 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     const authUid = session.user.id;
     const isAdminHint = readAdminHint(authUid);
 
-    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (skip when on /rider)
+    // 2a. Fast path for returning Students/Guides with fresh localStorage cache (skip on /rider or /admin)
     const onRiderRoute =
       typeof window !== 'undefined' && window.location?.pathname?.startsWith('/rider');
-    if (!force && !isAdminHint && !onRiderRoute && hasFreshPublicConfig && hasFreshPublicHostels) {
+    const onAdminRoute =
+      typeof window !== 'undefined' && window.location?.pathname?.startsWith('/admin');
+    if (!force && !isAdminHint && !onRiderRoute && !onAdminRoute && hasFreshPublicConfig && hasFreshPublicHostels) {
       const expectedDay = Number(cachedConfigEntry.data.current_ramadan_day) || 14;
       const cachedRecipient = readRecipientBundleSnapshot(authUid, expectedDay);
       if (cachedRecipient) {
@@ -1726,6 +1867,22 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       }
     }
 
+    let nextAdminAccess = { ...EMPTY_ADMIN_ACCESS };
+    if (authUid) {
+      const accessRes = await supabase.rpc('get_my_admin_access_state');
+      if (!accessRes.error && accessRes.data) {
+        nextAdminAccess = {
+          ...EMPTY_ADMIN_ACCESS,
+          ...accessRes.data,
+          modules:
+            Array.isArray(accessRes.data.modules) && accessRes.data.modules.length > 0
+              ? accessRes.data.modules
+              : ADMIN_PERMISSION_MODULES,
+        };
+        isAdmin = Boolean(accessRes.data.is_admin);
+      }
+    }
+
     writeAdminHint(authUid, isAdmin);
 
     let nextCache = {
@@ -1734,6 +1891,11 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       currentAuthUserId: authUid,
       currentAuthEmail: session.user.email?.toLowerCase() || null,
       isAdminVerified: isAdmin,
+      adminAccess: nextAdminAccess,
+      admin_profiles: [],
+      admin_permissions: [],
+      admin_audit_logs: [],
+      masterAdminOverview: null,
     };
 
     if (isAdmin) {
@@ -1741,6 +1903,43 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
       const minDay = Math.max(1, currentDay - 1);
       adminOverrideWindowStart = minDay;
+
+      const isMaster = canAccessMasterAdminSection(nextAdminAccess);
+      const canViewHostels =
+        isMaster ||
+        hasAdminPermission(nextAdminAccess, 'hostels', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'hostels', 'approve') ||
+        hasAdminPermission(nextAdminAccess, 'dashboard', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'students', 'approve');
+      const canViewUsers =
+        isMaster ||
+        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'students', 'approve') ||
+        hasAdminPermission(nextAdminAccess, 'dashboard', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'groups', 'approve') ||
+        hasAdminPermission(nextAdminAccess, 'hostels', 'approve');
+      const canViewOverrides =
+        isMaster ||
+        hasAdminPermission(nextAdminAccess, 'students', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
+      const canViewDashboard = isMaster || hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
+      const canViewSettings = isMaster || hasAdminPermission(nextAdminAccess, 'settings', 'view');
+      const canViewInventory = isMaster || hasAdminPermission(nextAdminAccess, 'inventory', 'view');
+      const canViewGroups =
+        isMaster ||
+        hasAdminPermission(nextAdminAccess, 'groups', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'groups', 'approve') ||
+        hasAdminPermission(nextAdminAccess, 'dashboard', 'view');
+      const canViewRiders =
+        isMaster ||
+        hasAdminPermission(nextAdminAccess, 'riders', 'view') ||
+        hasAdminPermission(nextAdminAccess, 'riders', 'approve');
+
+      const emptyArr = Promise.resolve({ data: [], error: null });
+      const emptyObj = Promise.resolve({ data: null, error: null });
 
       const [
         hostelsRes,
@@ -1757,88 +1956,138 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         ridersRes,
         rAuditRes,
         dAuditRes,
+        masterOverviewRes,
+        admProfilesRes,
+        admPermsRes,
+        admAuditRes,
       ] = await Promise.all([
-        runAdminHostelSelect((cols) =>
-          supabase
-            .from('hostels')
-            .select(cols)
-            .order('created_at', { ascending: true })
-            .limit(500)
-        ),
-        fetchAllPages(
-          (from, to) =>
-            runUserSelectWithSchemaFallback((cols) =>
+        canViewHostels
+          ? runAdminHostelSelect((cols) =>
               supabase
-                .from('users')
+                .from('hostels')
                 .select(cols)
-                .order('created_at', { ascending: false })
-                .range(from, to)
-            ),
-          1000,
-          5000
-        ),
-        fetchAllPages(
-          (from, to) =>
-            supabase
-              .from('availability_overrides')
-              .select(OVERRIDE_COLUMNS)
-              .gte('ramadan_day', minDay)
-              .order('ramadan_day', { ascending: true })
-              .order('id', { ascending: true })
-              .range(from, to),
-          1000,
-          15000
-        ),
-        supabase.rpc('admin_get_dispatch_board', {
-          p_ramadan_day: currentDay,
-          p_cycle_date: null,
-        }),
-        supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
-        supabase
-          .from('deletion_requests')
-          .select(DELETION_REQUEST_COLUMNS)
-          .order('requested_at', { ascending: false })
-          .limit(500),
-        supabase
-          .from('inventory_categories')
-          .select(INVENTORY_CATEGORY_COLUMNS)
-          .order('created_at', { ascending: true })
-          .limit(200),
-        supabase
-          .from('inventory_items')
-          .select(INVENTORY_ITEM_COLUMNS)
-          .order('name', { ascending: true })
-          .limit(1000),
-        supabase
-          .from('stay_groups')
-          .select(STAY_GROUP_COLUMNS)
-          .order('created_at', { ascending: false })
-          .limit(500),
-        supabase
-          .from('group_memberships')
-          .select(GROUP_MEMBERSHIP_COLUMNS)
-          .order('created_at', { ascending: false })
-          .limit(2000),
-        supabase
-          .from('group_join_requests')
-          .select(GROUP_JOIN_REQUEST_COLUMNS)
-          .order('requested_at', { ascending: false })
-          .limit(1000),
-        supabase
-          .from('rider_profiles')
-          .select(RIDER_PROFILE_COLUMNS)
-          .order('registered_at', { ascending: false })
-          .limit(500),
-        supabase
-          .from('rider_status_audit_logs')
-          .select(RIDER_AUDIT_COLUMNS)
-          .order('created_at', { ascending: false })
-          .limit(500),
-        supabase
-          .from('dispatch_audit_logs')
-          .select(DISPATCH_AUDIT_COLUMNS)
-          .order('created_at', { ascending: false })
-          .limit(500),
+                .order('created_at', { ascending: true })
+                .limit(500)
+            )
+          : emptyArr,
+        canViewUsers
+          ? fetchAllPages(
+              (from, to) =>
+                runUserSelectWithSchemaFallback((cols) =>
+                  supabase
+                    .from('users')
+                    .select(cols)
+                    .order('created_at', { ascending: false })
+                    .range(from, to)
+                ),
+              1000,
+              5000
+            )
+          : emptyArr,
+        canViewOverrides
+          ? fetchAllPages(
+              (from, to) =>
+                supabase
+                  .from('availability_overrides')
+                  .select(OVERRIDE_COLUMNS)
+                  .gte('ramadan_day', minDay)
+                  .order('ramadan_day', { ascending: true })
+                  .order('id', { ascending: true })
+                  .range(from, to),
+              1000,
+              15000
+            )
+          : emptyArr,
+        canViewDashboard
+          ? supabase.rpc('admin_get_dispatch_board', {
+              p_ramadan_day: currentDay,
+              p_cycle_date: null,
+            })
+          : emptyObj,
+        canViewSettings
+          ? supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle()
+          : emptyObj,
+        isMaster
+          ? supabase
+              .from('deletion_requests')
+              .select(DELETION_REQUEST_COLUMNS)
+              .order('requested_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        canViewInventory
+          ? supabase
+              .from('inventory_categories')
+              .select(INVENTORY_CATEGORY_COLUMNS)
+              .order('created_at', { ascending: true })
+              .limit(200)
+          : emptyArr,
+        canViewInventory
+          ? supabase
+              .from('inventory_items')
+              .select(INVENTORY_ITEM_COLUMNS)
+              .order('name', { ascending: true })
+              .limit(1000)
+          : emptyArr,
+        canViewGroups
+          ? supabase
+              .from('stay_groups')
+              .select(STAY_GROUP_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        canViewGroups
+          ? supabase
+              .from('group_memberships')
+              .select(GROUP_MEMBERSHIP_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(2000)
+          : emptyArr,
+        canViewGroups
+          ? supabase
+              .from('group_join_requests')
+              .select(GROUP_JOIN_REQUEST_COLUMNS)
+              .order('requested_at', { ascending: false })
+              .limit(1000)
+          : emptyArr,
+        canViewRiders
+          ? supabase
+              .from('rider_profiles')
+              .select(RIDER_PROFILE_COLUMNS)
+              .order('registered_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        canViewRiders
+          ? supabase
+              .from('rider_status_audit_logs')
+              .select(RIDER_AUDIT_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        canViewDashboard
+          ? supabase
+              .from('dispatch_audit_logs')
+              .select(DISPATCH_AUDIT_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        isMaster ? supabase.rpc('get_master_admin_overview') : emptyObj,
+        isMaster
+          ? supabase
+              .from('admin_profiles')
+              .select(ADMIN_PROFILE_COLUMNS)
+              .order('registered_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
+        isMaster
+          ? supabase.from('admin_permissions').select(ADMIN_PERMISSION_COLUMNS).limit(5000)
+          : emptyArr,
+        isMaster
+          ? supabase
+              .from('admin_audit_logs')
+              .select(ADMIN_AUDIT_COLUMNS)
+              .order('created_at', { ascending: false })
+              .limit(500)
+          : emptyArr,
       ]);
 
       if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
@@ -1874,15 +2123,24 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       if (!dAuditRes.error && Array.isArray(dAuditRes.data)) {
         nextCache.dispatch_audit_logs = dAuditRes.data;
       }
+      if (!masterOverviewRes.error && masterOverviewRes.data) {
+        nextCache.masterAdminOverview = masterOverviewRes.data;
+      }
+      if (!admProfilesRes.error && Array.isArray(admProfilesRes.data)) {
+        nextCache.admin_profiles = admProfilesRes.data;
+      }
+      if (!admPermsRes.error && Array.isArray(admPermsRes.data)) {
+        nextCache.admin_permissions = admPermsRes.data;
+      }
+      if (!admAuditRes.error && Array.isArray(admAuditRes.data)) {
+        nextCache.admin_audit_logs = admAuditRes.data;
+      }
       if (!settingsRes.error && settingsRes.data) {
         nextCache.app_settings = {
           enable_android_browser_gate: false,
           play_store_url: DEFAULT_PLAY_STORE_URL,
           ...settingsRes.data,
         };
-      } else if (settingsRes.error && /permission|denied|42501/i.test(settingsRes.error.message || '')) {
-        nextCache.isAdminVerified = false;
-        writeAdminHint(authUid, false);
       }
       if (!delRes.error && Array.isArray(delRes.data)) {
         nextCache.deletion_requests = delRes.data;
@@ -2361,7 +2619,13 @@ export async function updateSettings(partial) {
   }
 
   if (isUsingLiveSupabase()) {
-    let payload = { ...cleaned };
+    // Column-level privileges prohibit direct PATCH on authorized_admin_emails & master_admin_invite_expiry_hours.
+    const {
+      authorized_admin_emails: _ignoredAllowlist,
+      master_admin_invite_expiry_hours: _ignoredExpiry,
+      ...safePayload
+    } = cleaned;
+    let payload = { ...safePayload };
     let data = remoteCache.app_settings;
     let error = null;
 
@@ -3333,9 +3597,21 @@ export async function updateUser(id, updates) {
   };
 
   if (isUsingLiveSupabase()) {
+    // Status and revocation lifecycle transitions must go through protected RPCs
+    const {
+      status: _omitStatus,
+      revoked_at: _omitRevAt,
+      revoked_by_user_id: _omitRevByUid,
+      revoked_by_email: _omitRevByEmail,
+      revocation_reason: _omitRevReason,
+      reinstated_at: _omitReinAt,
+      reinstated_by_user_id: _omitReinByUid,
+      reinstated_by_email: _omitReinByEmail,
+      ...safeProfileUpdates
+    } = cleaned;
     const initialPayload = structuredProfileSchemaReady
-      ? cleaned
-      : omitStructuredProfileFields(cleaned);
+      ? safeProfileUpdates
+      : omitStructuredProfileFields(safeProfileUpdates);
 
     let { data, error } = await supabase
       .from('users')
@@ -3348,7 +3624,7 @@ export async function updateUser(id, updates) {
       structuredProfileSchemaReady = false;
       const retryStructured = await supabase
         .from('users')
-        .update(omitStructuredProfileFields(cleaned))
+        .update(omitStructuredProfileFields(safeProfileUpdates))
         .eq('id', id)
         .select(LEGACY_USER_COLUMNS)
         .single();
@@ -3358,7 +3634,7 @@ export async function updateUser(id, updates) {
       if (error && isMissingColumnError(error)) {
         const retryLegacy = await supabase
           .from('users')
-          .update(omitStudentDetailFields(cleaned))
+          .update(omitStudentDetailFields(safeProfileUpdates))
           .eq('id', id)
           .select(LEGACY_USER_COLUMNS)
           .single();
@@ -3532,8 +3808,33 @@ export async function bulkApproveUsers(userIds) {
   return approvedCount;
 }
 
-export async function rejectUser(userId) {
-  return updateUser(userId, { status: 'rejected' });
+export async function rejectUser(userId, reason = '') {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reject_user', {
+      p_user_id: userId,
+      p_reason: String(reason || '').trim().slice(0, 500),
+    });
+    if (error) throw error;
+    const normalized = normalizeUserRecord(data) || data;
+    remoteCache = {
+      ...remoteCache,
+      users: remoteCache.users.map((u) => (u.id === userId ? normalized : u)),
+    };
+    emitDataChange();
+    return normalized;
+  }
+  const db = readLocalDb();
+  const target = db.users.find((u) => u.id === userId);
+  if (!target) throw new Error('User not found.');
+  if (target.status !== 'pending') {
+    if (target.status === 'approved') {
+      throw new Error('Only Master Admins can revoke existing approved accounts.');
+    }
+    throw new Error(`Only pending student registrations can be rejected (current status: ${target.status}).`);
+  }
+  const updated = { ...target, status: 'rejected' };
+  writeLocalDb({ ...db, users: db.users.map((u) => (u.id === userId ? updated : u)) });
+  return updated;
 }
 
 /**
@@ -3749,9 +4050,26 @@ export async function approveAndPurgeDeletionRequest(requestId, adminEmail = '')
   // deleting `public.users` and `availability_overrides`.
 
   if (isUsingLiveSupabase()) {
-    const { data, error } = await supabase.rpc('admin_complete_deletion_request', {
-      p_request_id: requestId,
+    // Prefer Edge Function so auth.users identity is purged alongside DB rows; fallback to RPC
+    let data = null;
+    let error = null;
+    const { data: fnData, error: fnErr } = await supabase.functions.invoke('delete-account', {
+      body: { mode: 'admin_request', requestId },
     });
+    if (!fnErr && fnData?.ok) {
+      data = fnData.result;
+    } else {
+      const fnMsg = String(fnErr?.message || '');
+      const notReachable = /not found|404|failed to send|network/i.test(fnMsg) || fnErr?.context?.status === 404;
+      if (fnErr && !notReachable) {
+        throw new Error(fnErr.message || 'Unable to purge account.');
+      }
+      const rpcRes = await supabase.rpc('admin_complete_deletion_request', {
+        p_request_id: requestId,
+      });
+      data = rpcRes.data;
+      error = rpcRes.error;
+    }
 
     if (!error) {
       const updatedReq = data?.request || null;
@@ -6879,4 +7197,950 @@ export async function transferGroupLeadership(groupId, newLeaderUserId) {
     }),
   });
   return { ...target, role: 'leader' };
+}
+
+// ============================================================================
+// MASTER ADMIN HIERARCHY, NORMAL ADMIN APPROVAL, GRANULAR PERMISSIONS &
+// EXCLUSIVE ACCOUNT REVOCATION
+// ============================================================================
+
+function getLocalActorContext(db, explicitEmail = null) {
+  const email = String(explicitEmail || remoteCache.currentAuthEmail || db.app_settings?.authorized_admin_emails?.[0] || 'admin@markaz.org')
+    .trim()
+    .toLowerCase();
+  const master = (db.master_admin_appointments || []).find(
+    (m) => m.status === 'active' && String(m.email || '').trim().toLowerCase() === email
+  );
+  if (master) {
+    return {
+      user_id: master.user_id,
+      email,
+      role: master.is_primary ? ADMIN_ROLES.PRIMARY_MASTER : ADMIN_ROLES.MASTER,
+      position: master.position,
+      is_master: true,
+      is_primary: Boolean(master.is_primary),
+    };
+  }
+  const adm = (db.admin_profiles || []).find(
+    (a) => a.status === 'approved' && String(a.email || '').trim().toLowerCase() === email
+  );
+  if (adm) {
+    return {
+      user_id: adm.user_id || adm.id,
+      email,
+      role: ADMIN_ROLES.NORMAL,
+      position: null,
+      is_master: false,
+      is_primary: false,
+      admin_profile: adm,
+    };
+  }
+  return {
+    user_id: null,
+    email,
+    role: null,
+    position: null,
+    is_master: false,
+    is_primary: false,
+  };
+}
+
+function appendLocalAdminAudit(db, entry) {
+  const rec = {
+    id: generateId('aaud'),
+    actor_user_id: entry.actor_user_id || null,
+    actor_email: String(entry.actor_email || '').toLowerCase(),
+    actor_role: entry.actor_role || 'system',
+    target_type: entry.target_type,
+    target_id: String(entry.target_id || ''),
+    target_user_id: entry.target_user_id || null,
+    target_email: String(entry.target_email || '').toLowerCase(),
+    action: entry.action,
+    previous_state: entry.previous_state ?? null,
+    new_state: entry.new_state ?? null,
+    reason: String(entry.reason || '').trim().slice(0, 500),
+    metadata: entry.metadata || {},
+    created_at: new Date().toISOString(),
+  };
+  return [rec, ...(db.admin_audit_logs || [])];
+}
+
+function buildLocalPermissionsMap(db, adminProfileId) {
+  const map = createEmptyPermissionsMap(ADMIN_PERMISSION_MODULES);
+  for (const row of db.admin_permissions || []) {
+    if (row.admin_profile_id !== adminProfileId) continue;
+    if (row.module_key in map) {
+      map[row.module_key] = {
+        can_view: Boolean(row.can_view),
+        can_manage: Boolean(row.can_manage),
+        can_approve: Boolean(row.can_approve),
+      };
+    }
+  }
+  return map;
+}
+
+export function getAdminAccessState(localEmailOverride = null) {
+  if (isUsingLiveSupabase()) {
+    return remoteCache.adminAccess || { ...EMPTY_ADMIN_ACCESS };
+  }
+  const db = readLocalDb();
+  const email = String(localEmailOverride || '').trim().toLowerCase();
+  if (!email) {
+    // Check stored demo admin session only if present
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem('markaz_sehri_auth_v1');
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed?.adminSession?.email) {
+          return getAdminAccessState(parsed.adminSession.email);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { ...EMPTY_ADMIN_ACCESS };
+  }
+  const actor = getLocalActorContext(db, email);
+  const pendingInvite = (db.master_admin_invitations || []).find(
+    (inv) =>
+      inv.status === 'pending' &&
+      String(inv.invited_email || '').toLowerCase() === email &&
+      new Date(inv.expires_at).getTime() > Date.now()
+  );
+  const ownProfile =
+    (db.admin_profiles || []).find((a) => String(a.email || '').toLowerCase() === email) || null;
+
+  return {
+    is_authenticated: true,
+    email,
+    full_name: ownProfile?.full_name || email.split('@')[0],
+    avatar_url: ownProfile?.profile_photo_url || '',
+    is_email_confirmed: true,
+    is_banned: false,
+    has_google_identity: true,
+    is_admin: Boolean(actor.role),
+    admin_role: actor.role,
+    is_master_admin: actor.is_master,
+    is_primary_master_admin: actor.is_primary,
+    master_admin_position: actor.position,
+    permissions: actor.is_master
+      ? createFullOperationalPermissionsMap(ADMIN_PERMISSION_MODULES)
+      : actor.admin_profile
+        ? buildLocalPermissionsMap(db, actor.admin_profile.id)
+        : {},
+    modules: ADMIN_PERMISSION_MODULES,
+    admin_profile: ownProfile,
+    pending_master_invite: pendingInvite || null,
+  };
+}
+
+export async function refreshAdminAccessState() {
+  if (!isUsingLiveSupabase()) {
+    emitDataChange();
+    return getAdminAccessState();
+  }
+  const { data, error } = await supabase.rpc('get_my_admin_access_state');
+  if (error) throw error;
+  const nextAccess = {
+    ...EMPTY_ADMIN_ACCESS,
+    ...(data || {}),
+    modules:
+      Array.isArray(data?.modules) && data.modules.length > 0
+        ? data.modules
+        : ADMIN_PERMISSION_MODULES,
+  };
+  const nextIsAdmin = Boolean(nextAccess.is_admin);
+  remoteCache = {
+    ...remoteCache,
+    isAdminVerified: nextIsAdmin,
+    adminAccess: nextAccess,
+  };
+  writeAdminHint(remoteCache.currentAuthUserId, nextIsAdmin);
+  syncRealtimeSubscriptions();
+  emitDataChange();
+  return nextAccess;
+}
+
+export function getAdminPermissionModules() {
+  const mods = isUsingLiveSupabase() ? remoteCache.adminAccess?.modules : ADMIN_PERMISSION_MODULES;
+  return Array.isArray(mods) && mods.length > 0 ? mods : ADMIN_PERMISSION_MODULES;
+}
+
+export function getMasterAdminOverview() {
+  if (isUsingLiveSupabase()) {
+    return remoteCache.masterAdminOverview || null;
+  }
+  const db = readLocalDb();
+  const appts = db.master_admin_appointments || [];
+  const invs = db.master_admin_invitations || [];
+  const nowMs = Date.now();
+  const slots = [1, 2, 3].map((pos) => {
+    const appt = appts.find((a) => Number(a.position) === pos && a.status === 'active') || null;
+    const inv =
+      !appt && pos !== 1
+        ? invs.find(
+            (i) =>
+              Number(i.position) === pos &&
+              i.status === 'pending' &&
+              new Date(i.expires_at).getTime() > nowMs
+          ) || null
+        : null;
+    return {
+      position: pos,
+      label: pos === 1 ? 'Primary Master Admin' : `Master Admin ${pos}`,
+      is_primary: pos === 1,
+      state: appt ? 'occupied' : inv ? 'pending_invitation' : 'vacant',
+      appointment: appt,
+      pending_invitation: inv,
+    };
+  });
+  const access = getAdminAccessState();
+  return {
+    max_positions: 3,
+    active_count: appts.filter((a) => a.status === 'active').length,
+    caller_position: access.master_admin_position || null,
+    is_primary_caller: Boolean(access.is_primary_master_admin),
+    invite_expiry_hours: Number(db.app_settings?.master_admin_invite_expiry_hours) || 168,
+    slots,
+  };
+}
+
+export function getAdminProfiles({ status } = {}) {
+  const list = getActiveDb().admin_profiles || [];
+  return status ? list.filter((p) => p.status === status) : list;
+}
+
+export function getAdminPermissionsMap(adminProfileId) {
+  const db = getActiveDb();
+  const map = createEmptyPermissionsMap(getAdminPermissionModules());
+  for (const row of db.admin_permissions || []) {
+    if (row.admin_profile_id !== adminProfileId) continue;
+    if (row.module_key in map) {
+      map[row.module_key] = {
+        can_view: Boolean(row.can_view),
+        can_manage: Boolean(row.can_manage),
+        can_approve: Boolean(row.can_approve),
+      };
+    }
+  }
+  return map;
+}
+
+export function getAdminAuditLogs() {
+  return getActiveDb().admin_audit_logs || [];
+}
+
+async function reloadMasterAdminBundle() {
+  if (!isUsingLiveSupabase() || !canAccessMasterAdminSection(remoteCache.adminAccess)) return;
+  const [overviewRes, profilesRes, permsRes, auditRes] = await Promise.all([
+    supabase.rpc('get_master_admin_overview'),
+    supabase
+      .from('admin_profiles')
+      .select(ADMIN_PROFILE_COLUMNS)
+      .order('registered_at', { ascending: false })
+      .limit(500),
+    supabase.from('admin_permissions').select(ADMIN_PERMISSION_COLUMNS).limit(5000),
+    supabase
+      .from('admin_audit_logs')
+      .select(ADMIN_AUDIT_COLUMNS)
+      .order('created_at', { ascending: false })
+      .limit(500),
+  ]);
+  remoteCache = {
+    ...remoteCache,
+    masterAdminOverview: !overviewRes.error && overviewRes.data ? overviewRes.data : remoteCache.masterAdminOverview,
+    admin_profiles: !profilesRes.error && Array.isArray(profilesRes.data) ? profilesRes.data : remoteCache.admin_profiles,
+    admin_permissions: !permsRes.error && Array.isArray(permsRes.data) ? permsRes.data : remoteCache.admin_permissions,
+    admin_audit_logs: !auditRes.error && Array.isArray(auditRes.data) ? auditRes.data : remoteCache.admin_audit_logs,
+  };
+  emitDataChange('master_admin_sync');
+}
+
+export async function submitAdminRegistration({ full_name, mobile_number = '', notes = '', _localEmail = null }) {
+  const cleanName = String(full_name || '').trim();
+  const cleanMobile = String(mobile_number || '').trim();
+  const cleanNotes = String(notes || '').trim().slice(0, 500);
+  if (cleanName.length < 2) {
+    throw new Error('Full name must be at least 2 characters.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('submit_admin_registration', {
+      p_full_name: cleanName,
+      p_mobile_number: cleanMobile,
+      p_notes: cleanNotes,
+    });
+    if (error) throw error;
+    await refreshAdminAccessState();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const email = String(_localEmail || '').trim().toLowerCase();
+  if (!email) throw new Error('Email is required to register as an admin.');
+  const nowIso = new Date().toISOString();
+  const existing = (db.admin_profiles || []).find((a) => String(a.email || '').toLowerCase() === email);
+  if (existing) {
+    if (existing.status === 'approved') throw new Error('Your account is already an approved Admin.');
+    if (existing.status === 'revoked') throw new Error('Your Admin access was revoked. Only a Master Admin can reinstate it.');
+    const updated = { ...existing, full_name: cleanName, mobile_number: cleanMobile, notes: cleanNotes, status: 'pending', status_reason: '', updated_at: nowIso };
+    writeLocalDb({
+      ...db,
+      admin_profiles: (db.admin_profiles || []).map((a) => (a.id === existing.id ? updated : a)),
+      admin_audit_logs: appendLocalAdminAudit(db, {
+        actor_email: email,
+        actor_role: 'normal_admin',
+        target_type: 'normal_admin',
+        target_id: updated.id,
+        target_email: email,
+        action: existing.status === 'rejected' ? 'admin_registration_resubmitted' : 'admin_registration_updated',
+        previous_state: { status: existing.status },
+        new_state: { status: 'pending' },
+      }),
+    });
+    return updated;
+  }
+  const created = {
+    id: generateId('adm'),
+    user_id: `demo-uid-${generateId('u')}`,
+    email,
+    full_name: cleanName,
+    mobile_number: cleanMobile,
+    profile_photo_url: '',
+    notes: cleanNotes,
+    status: 'pending',
+    status_reason: '',
+    registered_at: nowIso,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    admin_profiles: [created, ...(db.admin_profiles || [])],
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_email: email,
+      actor_role: 'normal_admin',
+      target_type: 'normal_admin',
+      target_id: created.id,
+      target_email: email,
+      action: 'admin_registration_submitted',
+      new_state: { status: 'pending', full_name: cleanName },
+    }),
+  });
+  return created;
+}
+
+export async function inviteMasterAdmin({ position, email, _localActorEmail = null }) {
+  const posNum = Number(position);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (![2, 3].includes(posNum)) {
+    throw new Error('Only Master Admin Position 2 or Position 3 can be appointed.');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid Google email address.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('invite_master_admin', {
+      p_position: posNum,
+      p_email: cleanEmail,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_primary) {
+    throw new Error('Only the Primary Master Admin can appoint additional Master Admins.');
+  }
+  const appts = db.master_admin_appointments || [];
+  if (appts.length >= 3) throw new Error('Maximum limit of 3 active Master Admins has been reached.');
+  if (appts.some((a) => Number(a.position) === posNum)) {
+    throw new Error(`Master Admin Position ${posNum} is already occupied.`);
+  }
+  if (appts.some((a) => String(a.email || '').toLowerCase() === cleanEmail)) {
+    throw new Error('That email already holds an active Master Admin position.');
+  }
+  const expiryHours = Number(db.app_settings?.master_admin_invite_expiry_hours) || 168;
+  const nowIso = new Date().toISOString();
+  const invitation = {
+    id: generateId('mai'),
+    position: posNum,
+    invited_email: cleanEmail,
+    status: 'pending',
+    invited_by_user_id: actor.user_id,
+    invited_by_email: actor.email,
+    expires_at: new Date(Date.now() + expiryHours * 3600_000).toISOString(),
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    master_admin_invitations: [invitation, ...(db.master_admin_invitations || [])],
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'master_admin_invitation',
+      target_id: invitation.id,
+      target_email: cleanEmail,
+      action: 'master_admin_invited',
+      new_state: { position: posNum, invited_email: cleanEmail, status: 'pending' },
+    }),
+  });
+  return { invitation, invite_token: 'demo-local-token' };
+}
+
+export async function cancelMasterAdminInvitation(invitationId, reason = '', { _localActorEmail = null } = {}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('cancel_master_admin_invitation', {
+      p_invitation_id: invitationId,
+      p_reason: String(reason || '').trim().slice(0, 500),
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_primary) {
+    throw new Error('Only the Primary Master Admin can cancel Master Admin invitations.');
+  }
+  const target = (db.master_admin_invitations || []).find((i) => i.id === invitationId);
+  if (!target || target.status !== 'pending') {
+    throw new Error('Pending invitation not found.');
+  }
+  writeLocalDb({
+    ...db,
+    master_admin_invitations: (db.master_admin_invitations || []).map((i) =>
+      i.id === invitationId ? { ...i, status: 'cancelled', cancel_reason: reason } : i
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'master_admin_invitation',
+      target_id: invitationId,
+      target_email: target.invited_email,
+      action: 'master_admin_invite_cancelled',
+      previous_state: { status: 'pending', position: target.position },
+      new_state: { status: 'cancelled', position: target.position },
+      reason,
+    }),
+  });
+  return { ok: true, id: invitationId, status: 'cancelled' };
+}
+
+export async function acceptMasterAdminInvitation({ invitationId = null, token = null, _localEmail = null } = {}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('accept_master_admin_invitation', {
+      p_invitation_id: invitationId || null,
+      p_token: token || null,
+    });
+    if (error) throw error;
+    await refreshSupabaseData({ force: true });
+    return data;
+  }
+
+  const db = readLocalDb();
+  const email = String(_localEmail || '').trim().toLowerCase();
+  const inv = (db.master_admin_invitations || []).find(
+    (i) =>
+      i.status === 'pending' &&
+      (invitationId ? i.id === invitationId : String(i.invited_email || '').toLowerCase() === email)
+  );
+  if (!inv) throw new Error('No valid pending Master Admin invitation was found.');
+  if (String(inv.invited_email || '').toLowerCase() !== email) {
+    throw new Error('Your signed-in email does not match the invited email address.');
+  }
+  if ((db.master_admin_appointments || []).length >= 3) {
+    throw new Error('Maximum limit of 3 active Master Admins has been reached.');
+  }
+  const nowIso = new Date().toISOString();
+  const appt = {
+    position: inv.position,
+    is_primary: false,
+    user_id: `demo-master-${inv.position}-${generateId('u')}`,
+    email,
+    full_name: email.split('@')[0],
+    profile_photo_url: '',
+    status: 'active',
+    appointed_by_user_id: inv.invited_by_user_id,
+    appointed_by_email: inv.invited_by_email,
+    appointed_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    master_admin_appointments: [...(db.master_admin_appointments || []), appt],
+    master_admin_invitations: (db.master_admin_invitations || []).map((i) =>
+      i.id === inv.id ? { ...i, status: 'accepted', accepted_at: nowIso } : i
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_email: email,
+      actor_role: 'invited_user',
+      target_type: 'master_admin',
+      target_id: String(inv.position),
+      target_email: email,
+      action: 'master_admin_appointed',
+      previous_state: { invitation_id: inv.id, invitation_status: 'pending' },
+      new_state: { position: inv.position, status: 'active' },
+    }),
+  });
+  return { ok: true, position: inv.position, email };
+}
+
+export async function removeMasterAdmin(position, reason, { _localActorEmail = null } = {}) {
+  const posNum = Number(position);
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (posNum === 1) throw new Error('Primary Master Admin cannot be removed or downgraded.');
+  if (![2, 3].includes(posNum)) throw new Error('Invalid Master Admin position.');
+  if (cleanReason.length < 3) throw new Error('Please provide a reason (at least 3 characters).');
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('remove_master_admin', {
+      p_position: posNum,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_primary) {
+    throw new Error('Only the Primary Master Admin can remove additional Master Admins.');
+  }
+  const target = (db.master_admin_appointments || []).find((a) => Number(a.position) === posNum);
+  if (!target) throw new Error(`No active Master Admin occupies Position ${posNum}.`);
+  const retained = (db.admin_profiles || []).some(
+    (a) => a.status === 'approved' && String(a.email || '').toLowerCase() === String(target.email || '').toLowerCase()
+  );
+  writeLocalDb({
+    ...db,
+    master_admin_appointments: (db.master_admin_appointments || []).filter(
+      (a) => Number(a.position) !== posNum
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'master_admin',
+      target_id: String(posNum),
+      target_user_id: target.user_id,
+      target_email: target.email,
+      action: 'master_admin_removed',
+      previous_state: { position: posNum, email: target.email },
+      new_state: { position: posNum, state: 'vacant', retained_existing_normal_admin: retained },
+      reason: cleanReason,
+    }),
+  });
+  return { ok: true, removed_position: posNum, removed_email: target.email, retained_existing_normal_admin: retained };
+}
+
+export async function updateMasterInviteExpiryHours(hours, { _localActorEmail = null } = {}) {
+  const num = Number(hours);
+  if (!Number.isInteger(num) || num < 1 || num > 720) {
+    throw new Error('Invitation expiry must be an integer between 1 and 720 hours.');
+  }
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('primary_set_invite_expiry_hours', {
+      p_hours: num,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_primary) {
+    throw new Error('Only the Primary Master Admin can update invitation expiry policy.');
+  }
+  writeLocalDb({
+    ...db,
+    app_settings: { ...db.app_settings, master_admin_invite_expiry_hours: num },
+  });
+  return { ok: true, master_admin_invite_expiry_hours: num };
+}
+
+export async function approveNormalAdmin(adminProfileId, permissions, { _localActorEmail = null } = {}) {
+  const normalized = normalizePermissionsPayload(permissions, getAdminPermissionModules());
+  if (!hasAnyPermission(normalized, getAdminPermissionModules())) {
+    throw new Error('Select at least one module permission before confirming Admin approval.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('master_approve_admin', {
+      p_admin_profile_id: adminProfileId,
+      p_permissions: normalized,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_master) throw new Error('Only Master Admins can approve normal Admin registrations.');
+  const target = (db.admin_profiles || []).find((a) => a.id === adminProfileId);
+  if (!target) throw new Error('Admin registration request not found.');
+  if (target.status !== 'pending') throw new Error('Only pending Admin requests can be approved.');
+  const nowIso = new Date().toISOString();
+  const updatedProfile = {
+    ...target,
+    status: 'approved',
+    status_reason: '',
+    approved_at: nowIso,
+    approved_by_user_id: actor.user_id,
+    approved_by_email: actor.email,
+    updated_at: nowIso,
+  };
+  const nextPerms = [
+    ...(db.admin_permissions || []).filter((p) => p.admin_profile_id !== adminProfileId),
+    ...Object.entries(normalized).map(([module_key, caps]) => ({
+      admin_profile_id: adminProfileId,
+      module_key,
+      can_view: Boolean(caps.can_view),
+      can_manage: Boolean(caps.can_manage),
+      can_approve: Boolean(caps.can_approve),
+      granted_by_user_id: actor.user_id,
+      granted_by_email: actor.email,
+      updated_at: nowIso,
+    })),
+  ];
+  writeLocalDb({
+    ...db,
+    admin_profiles: (db.admin_profiles || []).map((a) => (a.id === adminProfileId ? updatedProfile : a)),
+    admin_permissions: nextPerms,
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'normal_admin',
+      target_id: adminProfileId,
+      target_email: target.email,
+      action: 'admin_approved',
+      previous_state: { status: 'pending' },
+      new_state: { status: 'approved', permissions: normalized },
+    }),
+  });
+  return { ok: true, admin_profile: updatedProfile, permissions: normalized };
+}
+
+export async function rejectNormalAdmin(adminProfileId, reason = '', { _localActorEmail = null } = {}) {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('master_reject_admin', {
+      p_admin_profile_id: adminProfileId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_master) throw new Error('Only Master Admins can reject normal Admin registrations.');
+  const target = (db.admin_profiles || []).find((a) => a.id === adminProfileId);
+  if (!target || target.status !== 'pending') throw new Error('Pending Admin request not found.');
+  const updated = { ...target, status: 'rejected', status_reason: cleanReason, rejected_at: new Date().toISOString() };
+  writeLocalDb({
+    ...db,
+    admin_profiles: (db.admin_profiles || []).map((a) => (a.id === adminProfileId ? updated : a)),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'normal_admin',
+      target_id: adminProfileId,
+      target_email: target.email,
+      action: 'admin_rejected',
+      previous_state: { status: 'pending' },
+      new_state: { status: 'rejected' },
+      reason: cleanReason,
+    }),
+  });
+  return { ok: true, admin_profile: updated };
+}
+
+export async function updateNormalAdminPermissions(adminProfileId, permissions, reason = '', { _localActorEmail = null } = {}) {
+  const normalized = normalizePermissionsPayload(permissions, getAdminPermissionModules());
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('master_update_admin_permissions', {
+      p_admin_profile_id: adminProfileId,
+      p_permissions: normalized,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    await reloadMasterAdminBundle();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_master) throw new Error('Only Master Admins can modify normal Admin permissions.');
+  const target = (db.admin_profiles || []).find((a) => a.id === adminProfileId);
+  if (!target || target.status !== 'approved') throw new Error('Approved normal Admin not found.');
+  const prev = buildLocalPermissionsMap(db, adminProfileId);
+  const nowIso = new Date().toISOString();
+  const nextPerms = [
+    ...(db.admin_permissions || []).filter((p) => p.admin_profile_id !== adminProfileId),
+    ...Object.entries(normalized).map(([module_key, caps]) => ({
+      admin_profile_id: adminProfileId,
+      module_key,
+      can_view: Boolean(caps.can_view),
+      can_manage: Boolean(caps.can_manage),
+      can_approve: Boolean(caps.can_approve),
+      granted_by_user_id: actor.user_id,
+      granted_by_email: actor.email,
+      updated_at: nowIso,
+    })),
+  ];
+  writeLocalDb({
+    ...db,
+    admin_permissions: nextPerms,
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role,
+      target_type: 'normal_admin',
+      target_id: adminProfileId,
+      target_email: target.email,
+      action: 'admin_permissions_updated',
+      previous_state: { permissions: prev },
+      new_state: { permissions: normalized },
+      reason: cleanReason,
+    }),
+  });
+  return { ok: true, admin_profile_id: adminProfileId, permissions: normalized };
+}
+
+export async function revokeAccount({ targetType, targetId, reason, _localActorEmail = null }) {
+  const cleanType = String(targetType || '').trim().toLowerCase();
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (!['normal_admin', 'rider', 'student'].includes(cleanType)) {
+    throw new Error('Invalid account type for revocation.');
+  }
+  if (cleanReason.length < 3) {
+    throw new Error('Please provide a clear revocation reason (at least 3 characters).');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('master_revoke_account', {
+      p_target_type: cleanType,
+      p_target_id: targetId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+
+    // Best-effort server-side Auth session ban (DB/RLS already rejects revoked accounts immediately)
+    let authControl = null;
+    if (data?.target_auth_user_id && !data?.has_other_active_role) {
+      const fnRes = await supabase.functions.invoke('admin-account-control', {
+        body: { action: 'revoke_auth', targetType: cleanType, targetId },
+      });
+      authControl = fnRes.error
+        ? { ok: false, warning: fnRes.error.message }
+        : fnRes.data;
+    }
+
+    if (cleanType === 'student') {
+      remoteCache = {
+        ...remoteCache,
+        users: remoteCache.users.map((u) =>
+          u.id === targetId
+            ? { ...u, status: 'revoked', revoked_at: new Date().toISOString(), revocation_reason: cleanReason }
+            : u
+        ),
+      };
+    } else if (cleanType === 'rider') {
+      const [ridersRes, rAuditRes] = await Promise.all([
+        supabase.from('rider_profiles').select(RIDER_PROFILE_COLUMNS).order('registered_at', { ascending: false }).limit(500),
+        supabase.from('rider_status_audit_logs').select(RIDER_AUDIT_COLUMNS).order('created_at', { ascending: false }).limit(500),
+      ]);
+      remoteCache = {
+        ...remoteCache,
+        rider_profiles: !ridersRes.error && Array.isArray(ridersRes.data) ? ridersRes.data : remoteCache.rider_profiles,
+        rider_status_audit_logs: !rAuditRes.error && Array.isArray(rAuditRes.data) ? rAuditRes.data : remoteCache.rider_status_audit_logs,
+      };
+    }
+    await reloadMasterAdminBundle();
+    emitDataChange();
+    return { ...data, authControl };
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_master) {
+    throw new Error('Exclusive account revocation requires Master Admin authorization.');
+  }
+  const nowIso = new Date().toISOString();
+  if (cleanType === 'normal_admin') {
+    const target = (db.admin_profiles || []).find((a) => a.id === targetId);
+    if (!target) throw new Error('Normal Admin account not found.');
+    if (target.status === 'revoked') return { ok: true, already_revoked: true, status: 'revoked' };
+    writeLocalDb({
+      ...db,
+      admin_profiles: (db.admin_profiles || []).map((a) =>
+        a.id === targetId ? { ...a, status: 'revoked', status_reason: cleanReason, revoked_at: nowIso } : a
+      ),
+      admin_audit_logs: appendLocalAdminAudit(db, {
+        actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+        target_type: 'normal_admin', target_id: targetId, target_email: target.email,
+        action: 'admin_revoked', previous_state: { status: target.status }, new_state: { status: 'revoked' }, reason: cleanReason,
+      }),
+    });
+    return { ok: true, already_revoked: false, status: 'revoked', target_type: cleanType, target_id: targetId };
+  }
+  if (cleanType === 'rider') {
+    const target = (db.rider_profiles || []).find((r) => r.id === targetId);
+    if (!target) throw new Error('Rider account not found.');
+    if (target.status === 'revoked') return { ok: true, already_revoked: true, status: 'revoked' };
+    writeLocalDb({
+      ...db,
+      rider_profiles: (db.rider_profiles || []).map((r) =>
+        r.id === targetId ? { ...r, status: 'revoked', status_reason: cleanReason, revoked_at: nowIso } : r
+      ),
+      rider_status_audit_logs: [
+        { id: generateId('raud'), rider_profile_id: targetId, rider_user_id: target.user_id, previous_status: target.status, new_status: 'revoked', reason: cleanReason, acted_by_user_id: actor.user_id, acted_by_email: actor.email, created_at: nowIso },
+        ...(db.rider_status_audit_logs || []),
+      ],
+      admin_audit_logs: appendLocalAdminAudit(db, {
+        actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+        target_type: 'rider', target_id: targetId, target_email: target.email,
+        action: 'rider_revoked', previous_state: { status: target.status }, new_state: { status: 'revoked' }, reason: cleanReason,
+      }),
+    });
+    return { ok: true, already_revoked: false, status: 'revoked', target_type: cleanType, target_id: targetId };
+  }
+  const target = (db.users || []).find((u) => u.id === targetId);
+  if (!target) throw new Error('Student/Guide account not found.');
+  if (target.status === 'revoked') return { ok: true, already_revoked: true, status: 'revoked' };
+  writeLocalDb({
+    ...db,
+    users: (db.users || []).map((u) =>
+      u.id === targetId ? { ...u, status: 'revoked', revoked_at: nowIso, revocation_reason: cleanReason } : u
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+      target_type: 'student', target_id: targetId, target_email: target.email,
+      action: 'student_revoked', previous_state: { status: target.status }, new_state: { status: 'revoked' }, reason: cleanReason,
+    }),
+  });
+  return { ok: true, already_revoked: false, status: 'revoked', target_type: cleanType, target_id: targetId };
+}
+
+export async function reinstateAccount({ targetType, targetId, reason = '', permissions = null, _localActorEmail = null }) {
+  const cleanType = String(targetType || '').trim().toLowerCase();
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (!['normal_admin', 'rider', 'student'].includes(cleanType)) {
+    throw new Error('Invalid account type for reinstatement.');
+  }
+  const normalizedPerms =
+    cleanType === 'normal_admin' && permissions
+      ? normalizePermissionsPayload(permissions, getAdminPermissionModules())
+      : null;
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('master_reinstate_account', {
+      p_target_type: cleanType,
+      p_target_id: targetId,
+      p_reason: cleanReason,
+      p_permissions: normalizedPerms,
+    });
+    if (error) throw error;
+
+    let authControl = null;
+    if (data?.target_auth_user_id) {
+      const fnRes = await supabase.functions.invoke('admin-account-control', {
+        body: { action: 'reinstate_auth', targetType: cleanType, targetId },
+      });
+      authControl = fnRes.error
+        ? { ok: false, warning: fnRes.error.message }
+        : fnRes.data;
+    }
+
+    if (cleanType === 'student') {
+      remoteCache = {
+        ...remoteCache,
+        users: remoteCache.users.map((u) =>
+          u.id === targetId ? { ...u, status: 'approved', reinstated_at: new Date().toISOString() } : u
+        ),
+      };
+    } else if (cleanType === 'rider') {
+      const [ridersRes, rAuditRes] = await Promise.all([
+        supabase.from('rider_profiles').select(RIDER_PROFILE_COLUMNS).order('registered_at', { ascending: false }).limit(500),
+        supabase.from('rider_status_audit_logs').select(RIDER_AUDIT_COLUMNS).order('created_at', { ascending: false }).limit(500),
+      ]);
+      remoteCache = {
+        ...remoteCache,
+        rider_profiles: !ridersRes.error && Array.isArray(ridersRes.data) ? ridersRes.data : remoteCache.rider_profiles,
+        rider_status_audit_logs: !rAuditRes.error && Array.isArray(rAuditRes.data) ? rAuditRes.data : remoteCache.rider_status_audit_logs,
+      };
+    }
+    await reloadMasterAdminBundle();
+    emitDataChange();
+    return { ...data, authControl };
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  if (!actor.is_master) throw new Error('Only Master Admins can reinstate revoked accounts.');
+  const nowIso = new Date().toISOString();
+  if (cleanType === 'normal_admin') {
+    const target = (db.admin_profiles || []).find((a) => a.id === targetId);
+    if (!target || target.status !== 'revoked') throw new Error('Revoked normal Admin not found.');
+    writeLocalDb({
+      ...db,
+      admin_profiles: (db.admin_profiles || []).map((a) =>
+        a.id === targetId ? { ...a, status: 'approved', status_reason: '', reinstated_at: nowIso } : a
+      ),
+      admin_audit_logs: appendLocalAdminAudit(db, {
+        actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+        target_type: 'normal_admin', target_id: targetId, target_email: target.email,
+        action: 'admin_reinstated', previous_state: { status: 'revoked', revoked_at: target.revoked_at }, new_state: { status: 'approved' }, reason: cleanReason,
+      }),
+    });
+    return { ok: true, status: 'approved' };
+  }
+  if (cleanType === 'rider') {
+    const target = (db.rider_profiles || []).find((r) => r.id === targetId);
+    if (!target || !['revoked', 'suspended'].includes(target.status)) throw new Error('Revoked or suspended rider not found.');
+    writeLocalDb({
+      ...db,
+      rider_profiles: (db.rider_profiles || []).map((r) =>
+        r.id === targetId ? { ...r, status: 'approved', status_reason: '', reinstated_at: nowIso } : r
+      ),
+      rider_status_audit_logs: [
+        { id: generateId('raud'), rider_profile_id: targetId, rider_user_id: target.user_id, previous_status: target.status, new_status: 'approved', reason: cleanReason, acted_by_user_id: actor.user_id, acted_by_email: actor.email, created_at: nowIso },
+        ...(db.rider_status_audit_logs || []),
+      ],
+      admin_audit_logs: appendLocalAdminAudit(db, {
+        actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+        target_type: 'rider', target_id: targetId, target_email: target.email,
+        action: 'rider_reinstated', previous_state: { status: target.status }, new_state: { status: 'approved' }, reason: cleanReason,
+      }),
+    });
+    return { ok: true, status: 'approved' };
+  }
+  const target = (db.users || []).find((u) => u.id === targetId);
+  if (!target || target.status !== 'revoked') throw new Error('Revoked student/guide not found.');
+  writeLocalDb({
+    ...db,
+    users: (db.users || []).map((u) =>
+      u.id === targetId ? { ...u, status: 'approved', reinstated_at: nowIso } : u
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
+      target_type: 'student', target_id: targetId, target_email: target.email,
+      action: 'student_reinstated', previous_state: { status: 'revoked', revoked_at: target.revoked_at }, new_state: { status: 'approved' }, reason: cleanReason,
+    }),
+  });
+  return { ok: true, status: 'approved' };
 }

@@ -1,6 +1,7 @@
 // Supabase Edge Function: delete-account
 // Deploy with: supabase functions deploy delete-account
 // Deletes DB rows AND revokes sessions + removes the auth.users identity record.
+// Security: admin_request purge strictly requires an active Master Admin appointment.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
@@ -49,8 +50,9 @@ Deno.serve(async (req) => {
     error: callerErr,
   } = await callerClient.auth.getUser();
 
-  if (callerErr || !caller) {
-    return jsonResponse({ error: 'Invalid or expired session.' }, 401);
+  const callerBanned = Boolean(caller.banned_until && new Date(caller.banned_until) > new Date());
+  if (callerErr || !caller || callerBanned) {
+    return jsonResponse({ error: 'Invalid, expired, or suspended session.' }, 401);
   }
 
   let body: { mode?: string; requestId?: string } = {};
@@ -60,20 +62,31 @@ Deno.serve(async (req) => {
     body = {};
   }
 
-  // Admin-triggered purge of a pending deletion request
+  // Master Admin-triggered purge of a pending deletion request
   if (body.mode === 'admin_request' && body.requestId) {
-    const { data: settingsRow } = await adminClient
-      .from('app_settings')
-      .select('authorized_admin_emails')
-      .eq('id', 1)
+    if (!caller.email_confirmed_at) {
+      return jsonResponse({ error: 'Verified email required.' }, 403);
+    }
+
+    // Strict check against active Master Admin appointments (NOT flat legacy allowlist)
+    const { data: masterRow } = await adminClient
+      .from('master_admin_appointments')
+      .select('position, is_primary, email')
+      .eq('user_id', caller.id)
+      .eq('status', 'active')
       .maybeSingle();
 
-    const adminEmails = (settingsRow?.authorized_admin_emails ?? []).map((e: string) =>
-      String(e).trim().toLowerCase()
-    );
-    const callerEmail = String(caller.email ?? '').trim().toLowerCase();
-    if (!caller.email_confirmed_at || !adminEmails.includes(callerEmail)) {
-      return jsonResponse({ error: 'Unauthorized Admin Email' }, 403);
+    if (!masterRow) {
+      await adminClient.from('admin_audit_logs').insert({
+        actor_user_id: caller.id,
+        actor_email: String(caller.email ?? '').trim().toLowerCase(),
+        actor_role: 'normal_admin',
+        target_type: 'security',
+        target_id: body.requestId,
+        action: 'unauthorized_deletion_purge_attempt',
+        reason: 'Non-Master Admin attempted to execute admin_request account purge.',
+      });
+      return jsonResponse({ error: 'Master Admin authorization required.' }, 403);
     }
 
     const { data: reqRow, error: reqErr } = await adminClient
@@ -90,14 +103,32 @@ Deno.serve(async (req) => {
     }
 
     const targetEmail = String(reqRow.email ?? '').trim().toLowerCase();
-    if (adminEmails.includes(targetEmail)) {
-      return jsonResponse({ error: 'Cannot purge an authorized admin email.' }, 400);
+
+    const [{ data: masterTarget }, { data: activeAdminTarget }] = await Promise.all([
+      adminClient
+        .from('master_admin_appointments')
+        .select('position')
+        .ilike('email', targetEmail)
+        .maybeSingle(),
+      adminClient
+        .from('admin_profiles')
+        .select('id')
+        .ilike('email', targetEmail)
+        .eq('status', 'approved')
+        .maybeSingle(),
+    ]);
+
+    if (masterTarget || activeAdminTarget) {
+      return jsonResponse(
+        { error: 'Cannot purge an active admin email. Remove or revoke admin access first.' },
+        400
+      );
     }
 
     const { data: userRow } = await adminClient
       .from('users')
       .select('id,auth_user_id')
-      .eq('email', targetEmail)
+      .ilike('email', targetEmail)
       .maybeSingle();
 
     const { data: rpcRes, error: rpcErr } = await callerClient.rpc(
@@ -118,6 +149,20 @@ Deno.serve(async (req) => {
     }
 
     return jsonResponse({ ok: true, result: rpcRes, auth_deleted: authDeleted });
+  }
+
+  // Self-service deletion: refuse deleting Primary Master Admin without explicit transfer/owner action
+  const { data: selfMaster } = await adminClient
+    .from('master_admin_appointments')
+    .select('position, is_primary')
+    .eq('user_id', caller.id)
+    .maybeSingle();
+
+  if (selfMaster?.is_primary) {
+    return jsonResponse(
+      { error: 'The Primary Master Admin owner account cannot be deleted through self-service.' },
+      403
+    );
   }
 
   // Self-service deletion: purge DB records first, then remove auth.users identity

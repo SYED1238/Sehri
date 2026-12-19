@@ -17,12 +17,14 @@ import {
   XCircle,
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
+import { AccountRevokeModal } from './AccountRevokeModal';
 
 const STATUS_TABS = [
   { id: 'pending', label: 'Pending', icon: Clock },
   { id: 'approved', label: 'Approved', icon: CheckCircle2 },
   { id: 'rejected', label: 'Rejected', icon: XCircle },
   { id: 'suspended', label: 'Suspended', icon: Ban },
+  { id: 'revoked', label: 'Revoked', icon: ShieldAlert },
 ];
 
 function formatDateTime(iso) {
@@ -69,17 +71,22 @@ function RiderAvatar({ rider, sizeClass = 'h-12 w-12 text-sm' }) {
 export function AdminRidersTab({
   riderProfiles = [],
   auditLogs = [],
+  canApprove = false,
+  canRevoke = false,
   onSetRiderStatus,
+  onRevokeRider,
+  onReinstateRider,
 }) {
   const [statusFilter, setStatusFilter] = useState('pending');
   const [search, setSearch] = useState('');
   const [viewRider, setViewRider] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null); // { rider, targetStatus, title, description, requireReason }
+  const [revokeModal, setRevokeModal] = useState(null); // { action: 'revoke'|'reinstate', rider }
   const [actionReason, setActionReason] = useState('');
   const [busyId, setBusyId] = useState('');
 
   const counts = useMemo(() => {
-    const out = { pending: 0, approved: 0, rejected: 0, suspended: 0 };
+    const out = { pending: 0, approved: 0, rejected: 0, suspended: 0, revoked: 0 };
     for (const r of riderProfiles) {
       if (r.status in out) out[r.status] += 1;
     }
@@ -318,7 +325,7 @@ export function AdminRidersTab({
                     <span>View Profile</span>
                   </button>
 
-                  {rider.status === 'pending' ? (
+                  {rider.status === 'pending' && (canApprove || canRevoke) ? (
                     <>
                       <button
                         type="button"
@@ -341,19 +348,42 @@ export function AdminRidersTab({
                     </>
                   ) : null}
 
-                  {rider.status === 'approved' ? (
+                  {rider.status === 'approved' && canRevoke ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openConfirm(rider, 'suspended')}
+                        className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#F3B34F]/55 bg-[#FFF7E6] px-3.5 py-1.5 text-xs font-bold text-[#8B5A12] transition hover:bg-[#F3B34F] hover:text-[#191817] disabled:opacity-50"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>Suspend</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setRevokeModal({ action: 'revoke', rider })}
+                        className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#DC2626]/40 bg-[#FEF2F2] px-4 py-1.5 text-xs font-bold text-[#991B1B] transition hover:bg-[#DC2626] hover:text-white disabled:opacity-50"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        <span>Revoke</span>
+                      </button>
+                    </>
+                  ) : null}
+
+                  {rider.status === 'revoked' && canRevoke ? (
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => openConfirm(rider, 'suspended')}
-                      className="inline-flex min-h-[40px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-[#DC2626]/40 bg-[#FEF2F2] px-4 py-1.5 text-xs font-bold text-[#991B1B] transition hover:bg-[#DC2626] hover:text-white disabled:opacity-50"
+                      onClick={() => setRevokeModal({ action: 'reinstate', rider })}
+                      className="fb-btn-charcoal min-h-[40px] flex-1 px-4 py-1.5 text-xs"
                     >
-                      <Ban className="h-3.5 w-3.5" />
-                      <span>Suspend</span>
+                      <RotateCcw className="h-3.5 w-3.5 text-[#F3B34F]" />
+                      <span>Reinstate Rider</span>
                     </button>
                   ) : null}
 
-                  {rider.status === 'rejected' || rider.status === 'suspended' ? (
+                  {(rider.status === 'rejected' || rider.status === 'suspended') && canRevoke ? (
                     <button
                       type="button"
                       disabled={busy}
@@ -507,6 +537,37 @@ export function AdminRidersTab({
           </div>
         ) : null}
       </GlassModal>
+
+      <AccountRevokeModal
+        open={Boolean(revokeModal)}
+        action={revokeModal?.action || 'revoke'}
+        targetType="rider"
+        target={
+          revokeModal?.rider
+            ? {
+                id: revokeModal.rider.id,
+                name: revokeModal.rider.full_name,
+                email: revokeModal.rider.email,
+                status: revokeModal.rider.status,
+                subtitle: revokeModal.rider.mobile_number,
+              }
+            : null
+        }
+        busy={Boolean(busyId)}
+        onClose={() => setRevokeModal(null)}
+        onConfirm={async ({ targetId, reason }) => {
+          setBusyId(targetId);
+          try {
+            const ok =
+              revokeModal?.action === 'reinstate'
+                ? await onReinstateRider?.(targetId, reason)
+                : await onRevokeRider?.(targetId, reason);
+            if (ok !== false) setRevokeModal(null);
+          } finally {
+            setBusyId('');
+          }
+        }}
+      />
     </div>
   );
 }

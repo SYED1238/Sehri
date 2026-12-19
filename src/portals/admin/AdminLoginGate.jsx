@@ -91,8 +91,8 @@ export function AdminLoginGate({
             Markaz Admin Portal
           </h1>
           <p className="text-xs leading-relaxed text-[#5C544D]">
-            Restricted strictly to authorized Markaz coordinator emails. Sign in to manage
-            kitchen counts, dispatches, hostels, and approvals.
+            Sign in with Google to access the coordinator portal, accept a Master Admin
+            invitation, or submit a normal Admin registration request for approval.
           </p>
         </div>
 

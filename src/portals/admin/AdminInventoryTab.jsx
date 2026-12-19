@@ -55,6 +55,7 @@ export function AdminInventoryTab({
   items = [],
   liveSupabase = false,
   inventorySchemaReady = true,
+  canManage = true,
   onCreateCategory,
   onUpdateCategory,
   onDeleteCategory,
@@ -372,16 +373,22 @@ export function AdminInventoryTab({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={openAddCategoryModal} className="fb-btn-cream text-xs">
-              <FolderPlus className="h-4 w-4 text-[#E66B50]" />
-              <span>Add Category</span>
-            </button>
-            <button type="button" onClick={() => openAddItemModal()} className="fb-btn-coral text-xs">
-              <Plus className="h-4 w-4" />
-              <span>Add Item</span>
-            </button>
-          </div>
+          {canManage ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={openAddCategoryModal} className="fb-btn-cream text-xs">
+                <FolderPlus className="h-4 w-4 text-[#E66B50]" />
+                <span>Add Category</span>
+              </button>
+              <button type="button" onClick={() => openAddItemModal()} className="fb-btn-coral text-xs">
+                <Plus className="h-4 w-4" />
+                <span>Add Item</span>
+              </button>
+            </div>
+          ) : (
+            <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-1.5 text-[11px] font-bold text-[#5C544D]">
+              View-only inventory access
+            </span>
+          )}
         </div>
 
         {liveSupabase && !inventorySchemaReady ? (
@@ -549,14 +556,16 @@ export function AdminInventoryTab({
             );
           })}
 
-          <button
-            type="button"
-            onClick={openAddCategoryModal}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-[#C9B9A2] bg-[#F5F0E7] px-3 py-1.5 text-xs font-bold text-[#5C544D] transition hover:border-[#E66B50] hover:text-[#191817]"
-          >
-            <Plus className="h-3.5 w-3.5 text-[#E66B50]" />
-            <span>New Category</span>
-          </button>
+          {canManage ? (
+            <button
+              type="button"
+              onClick={openAddCategoryModal}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-[#C9B9A2] bg-[#F5F0E7] px-3 py-1.5 text-xs font-bold text-[#5C544D] transition hover:border-[#E66B50] hover:text-[#191817]"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#E66B50]" />
+              <span>New Category</span>
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -575,16 +584,18 @@ export function AdminInventoryTab({
               items.
             </p>
           </div>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <button type="button" onClick={openAddCategoryModal} className="fb-btn-cream text-xs">
-              <FolderPlus className="h-4 w-4 text-[#E66B50]" />
-              <span>Add Category</span>
-            </button>
-            <button type="button" onClick={() => openAddItemModal()} className="fb-btn-coral text-xs">
-              <Plus className="h-4 w-4" />
-              <span>Add First Item</span>
-            </button>
-          </div>
+          {canManage ? (
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <button type="button" onClick={openAddCategoryModal} className="fb-btn-cream text-xs">
+                <FolderPlus className="h-4 w-4 text-[#E66B50]" />
+                <span>Add Category</span>
+              </button>
+              <button type="button" onClick={() => openAddItemModal()} className="fb-btn-coral text-xs">
+                <Plus className="h-4 w-4" />
+                <span>Add First Item</span>
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : visibleCategoryGroups.length === 0 ? (
         <div className="glass-card rounded-[28px] p-8 text-center space-y-2">
@@ -629,7 +640,7 @@ export function AdminInventoryTab({
                     ) : null}
                   </div>
 
-                  {!category.virtual ? (
+                  {!category.virtual && canManage ? (
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -671,14 +682,16 @@ export function AdminInventoryTab({
                 {catItems.length === 0 ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[20px] border border-dashed border-[#DFD5C5] bg-[#F5F0E7]/65 px-4 py-3 text-xs text-[#5C544D]">
                     <span>No items in {category.name} yet.</span>
-                    <button
-                      type="button"
-                      onClick={() => openAddItemModal(category.id)}
-                      className="inline-flex cursor-pointer items-center gap-1 font-bold text-[#E66B50] hover:underline"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Add first item</span>
-                    </button>
+                    {canManage ? (
+                      <button
+                        type="button"
+                        onClick={() => openAddItemModal(category.id)}
+                        className="inline-flex cursor-pointer items-center gap-1 font-bold text-[#E66B50] hover:underline"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add first item</span>
+                      </button>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -716,97 +729,125 @@ export function AdminInventoryTab({
                           <div className="flex flex-wrap items-center justify-between gap-2.5 lg:justify-end">
                             {/* Quantity & Unit Pill with +/- */}
                             <div className="inline-flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1">
-                              <button
-                                type="button"
-                                disabled={Number(item.quantity) <= 0}
-                                onClick={() => onAdjustItemQuantity(item, -1)}
-                                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#FFFFFF] text-[#191817] shadow-xs transition hover:bg-[#EDE5D8] disabled:cursor-not-allowed disabled:opacity-40"
-                                aria-label={`Decrease ${item.name} quantity`}
-                                title="Decrease by 1"
-                              >
-                                <Minus className="h-3.5 w-3.5" />
-                              </button>
+                              {canManage ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={Number(item.quantity) <= 0}
+                                    onClick={() => onAdjustItemQuantity(item, -1)}
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#FFFFFF] text-[#191817] shadow-xs transition hover:bg-[#EDE5D8] disabled:cursor-not-allowed disabled:opacity-40"
+                                    aria-label={`Decrease ${item.name} quantity`}
+                                    title="Decrease by 1"
+                                  >
+                                    <Minus className="h-3.5 w-3.5" />
+                                  </button>
 
-                              <button
-                                type="button"
-                                onClick={() => openEditItemModal(item)}
-                                className="cursor-pointer px-2.5 text-center font-display text-xs font-extrabold text-[#191817] tabular-nums hover:text-[#E66B50] sm:text-sm"
-                                title="Tap to edit quantity or unit"
-                              >
-                                {formatQuantity(item.quantity)}{' '}
-                                <span className="font-bold text-[#5C544D]">{item.unit}</span>
-                              </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditItemModal(item)}
+                                    className="cursor-pointer px-2.5 text-center font-display text-xs font-extrabold text-[#191817] tabular-nums hover:text-[#E66B50] sm:text-sm"
+                                    title="Tap to edit quantity or unit"
+                                  >
+                                    {formatQuantity(item.quantity)}{' '}
+                                    <span className="font-bold text-[#5C544D]">{item.unit}</span>
+                                  </button>
 
-                              <button
-                                type="button"
-                                onClick={() => onAdjustItemQuantity(item, 1)}
-                                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#FFFFFF] text-[#191817] shadow-xs transition hover:bg-[#EDE5D8]"
-                                aria-label={`Increase ${item.name} quantity`}
-                                title="Increase by 1"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onAdjustItemQuantity(item, 1)}
+                                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#FFFFFF] text-[#191817] shadow-xs transition hover:bg-[#EDE5D8]"
+                                    aria-label={`Increase ${item.name} quantity`}
+                                    title="Increase by 1"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="px-3 py-1 text-center font-display text-xs font-extrabold text-[#191817] tabular-nums sm:text-sm">
+                                  {formatQuantity(item.quantity)}{' '}
+                                  <span className="font-bold text-[#5C544D]">{item.unit}</span>
+                                </span>
+                              )}
                             </div>
 
                             {/* Crystal-clear 1-tap In Stock / Out of Stock Switch */}
-                            <div
-                              role="group"
-                              aria-label={`Stock status for ${item.name}`}
-                              className="inline-flex rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!isInStock) onSetItemStock(item, true);
-                                }}
-                                aria-pressed={isInStock}
-                                className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold transition ${
-                                  isInStock
-                                    ? 'bg-[#17593A] text-white shadow-sm'
-                                    : 'text-[#5C544D] hover:text-[#17593A]'
-                                }`}
+                            {canManage ? (
+                              <div
+                                role="group"
+                                aria-label={`Stock status for ${item.name}`}
+                                className="inline-flex rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1"
                               >
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                                <span>In Stock</span>
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!isInStock) onSetItemStock(item, true);
+                                  }}
+                                  aria-pressed={isInStock}
+                                  className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold transition ${
+                                    isInStock
+                                      ? 'bg-[#17593A] text-white shadow-sm'
+                                      : 'text-[#5C544D] hover:text-[#17593A]'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                  <span>In Stock</span>
+                                </button>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isInStock) onSetItemStock(item, false);
-                                }}
-                                aria-pressed={!isInStock}
-                                className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold transition ${
-                                  !isInStock
-                                    ? 'bg-[#D4583D] text-white shadow-sm'
-                                    : 'text-[#5C544D] hover:text-[#9E3520]'
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isInStock) onSetItemStock(item, false);
+                                  }}
+                                  aria-pressed={!isInStock}
+                                  className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold transition ${
+                                    !isInStock
+                                      ? 'bg-[#D4583D] text-white shadow-sm'
+                                      : 'text-[#5C544D] hover:text-[#9E3520]'
+                                  }`}
+                                >
+                                  <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                  <span>Out of Stock</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold ${
+                                  isInStock
+                                    ? 'border border-[#B9DBC9] bg-[#EAF6EF] text-[#17593A]'
+                                    : 'border border-[#E66B50]/45 bg-[#FCEAE6] text-[#9E3520]'
                                 }`}
                               >
-                                <XCircle className="h-3.5 w-3.5 shrink-0" />
-                                <span>Out of Stock</span>
-                              </button>
-                            </div>
+                                {isInStock ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                ) : (
+                                  <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                                <span>{isInStock ? 'In Stock' : 'Out of Stock'}</span>
+                              </span>
+                            )}
 
                             {/* Edit & Delete */}
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openEditItemModal(item)}
-                                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8]"
-                                aria-label={`Edit ${item.name}`}
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">Edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget({ type: 'item', data: item })}
-                                className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] transition hover:bg-[#FAD7CF]"
-                                aria-label={`Delete ${item.name}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                            {canManage ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditItemModal(item)}
+                                  className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8]"
+                                  aria-label={`Edit ${item.name}`}
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget({ type: 'item', data: item })}
+                                  className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] transition hover:bg-[#FAD7CF]"
+                                  aria-label={`Delete ${item.name}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : null}
                           </div>
                         </div>
                       );

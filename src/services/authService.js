@@ -3,6 +3,7 @@ import {
   clearDataServiceCaches,
   clearGoogleOAuthCache,
   deleteUserAndData,
+  getAdminAccessState,
   getBackendStatus,
   getSettings,
   getUserByEmail,
@@ -334,10 +335,12 @@ async function handleSupabaseSessionUpdate(event, session) {
       userEmail.split('@')[0];
 
     if (targetPortal === 'admin') {
-      if (isAdminVerifiedInSupabase()) {
-        const latestAuth = readLocalAuth();
-        oauthCallbackPending = false;
-        initialAuthResolved = true;
+      const accessState = getAdminAccessState();
+      const latestAuth = readLocalAuth();
+      oauthCallbackPending = false;
+      initialAuthResolved = true;
+
+      if (isAdminVerifiedInSupabase() && accessState?.is_admin) {
         writeLocalAuth({
           ...latestAuth,
           oauthError: null,
@@ -348,17 +351,14 @@ async function handleSupabaseSessionUpdate(event, session) {
           },
         });
       } else {
-        lastHandledAuthUid = null;
-        await supabase.auth.signOut();
-        liveSupabaseUser = null;
-        const latestAuth = readLocalAuth();
-        oauthCallbackPending = false;
-        initialAuthResolved = true;
+        // Keep the verified Google session alive on /admin so invited Master Admins
+        // can verify & accept their invitation, and applicants can submit or track
+        // their normal Admin registration request (pending / rejected / revoked).
+        // No elevated permissions exist unless verified by PostgreSQL.
         writeLocalAuth({
           ...latestAuth,
+          oauthError: null,
           adminSession: null,
-          oauthError:
-            'Unauthorized Admin Email. Access is restricted to registered Markaz coordinators.',
         });
       }
       return;
@@ -780,8 +780,22 @@ export function signInAdmin(email) {
 export function getActiveAdminSession() {
   if (isUsingLiveSupabase()) {
     if (liveSupabaseUser && isAdminVerifiedInSupabase()) {
+      const access = getAdminAccessState();
+      if (!access?.is_admin || access?.is_banned) return null;
       const { adminSession } = readLocalAuth();
-      if (adminSession?.email) return adminSession;
+      const email = String(liveSupabaseUser.email || adminSession?.email || '').trim().toLowerCase();
+      if (!email) return null;
+      return {
+        email,
+        signedInAt: adminSession?.signedInAt || new Date().toISOString(),
+        viaSupabase: true,
+        role: access.admin_role,
+        isMasterAdmin: Boolean(access.is_master_admin),
+        isPrimaryMasterAdmin: Boolean(access.is_primary_master_admin),
+        masterAdminPosition: access.master_admin_position || null,
+        permissions: access.permissions || {},
+        accessState: access,
+      };
     }
     return null;
   }
@@ -789,13 +803,38 @@ export function getActiveAdminSession() {
 
   const { adminSession } = readLocalAuth();
   if (!adminSession?.email) return null;
-  const allowlist = (getSettings().authorized_admin_emails || []).map((e) =>
-    String(e).trim().toLowerCase()
-  );
-  if (!allowlist.includes(String(adminSession.email || '').toLowerCase())) {
-    return null;
-  }
-  return adminSession;
+  const email = String(adminSession.email || '').trim().toLowerCase();
+  const access = getAdminAccessState(email);
+  if (!access?.is_admin) return null;
+  return {
+    ...adminSession,
+    email,
+    role: access.admin_role,
+    isMasterAdmin: Boolean(access.is_master_admin),
+    isPrimaryMasterAdmin: Boolean(access.is_primary_master_admin),
+    masterAdminPosition: access.master_admin_position || null,
+    permissions: access.permissions || {},
+    accessState: access,
+  };
+}
+
+export function getAdminPortalAuthUser() {
+  if (!isUsingLiveSupabase() || !liveSupabaseUser) return null;
+  const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
+  const fullName =
+    liveSupabaseUser.user_metadata?.full_name ||
+    liveSupabaseUser.user_metadata?.name ||
+    email.split('@')[0] ||
+    '';
+  return {
+    authUserId: liveSupabaseUser.id,
+    email,
+    name: fullName,
+    avatarUrl:
+      liveSupabaseUser.user_metadata?.avatar_url ||
+      liveSupabaseUser.user_metadata?.picture ||
+      '',
+  };
 }
 
 export async function signOutAdmin() {
