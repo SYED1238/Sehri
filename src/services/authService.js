@@ -113,8 +113,46 @@ function setOAuthTargetPortal(targetPortal) {
   }
 }
 
-function consumeOAuthTargetPortal() {
+function isValidPortal(value) {
+  return value === 'admin' || value === 'rider' || value === 'recipient';
+}
+
+function inferPortalFromPath() {
   if (typeof window === 'undefined') return 'recipient';
+  const pathname = String(window.location?.pathname || '/');
+  if (pathname.startsWith('/admin')) return 'admin';
+  if (pathname.startsWith('/rider')) return 'rider';
+  return 'recipient';
+}
+
+export function getPortalHomePath(portal) {
+  if (portal === 'admin') return '/admin';
+  if (portal === 'rider') return '/rider';
+  return '/';
+}
+
+export function getPortalDisplayName(portal) {
+  if (portal === 'admin') return 'Admin Portal';
+  if (portal === 'rider') return 'Rider Portal';
+  return 'Student Portal';
+}
+
+function clearStoredOAuthTarget() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(OAUTH_TARGET_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage.removeItem(OAUTH_TARGET_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function consumeOAuthTargetPortal() {
+  if (typeof window === 'undefined') return '';
   let target = '';
   try {
     target = window.sessionStorage.getItem(OAUTH_TARGET_KEY) || '';
@@ -127,14 +165,43 @@ function consumeOAuthTargetPortal() {
     window.localStorage.removeItem(OAUTH_TARGET_KEY);
     if (!target && raw) {
       const parsed = JSON.parse(raw);
-      if (parsed?.target && Date.now() - Number(parsed.ts || 0) < OAUTH_TARGET_TTL_MS) {
+      if (isValidPortal(parsed?.target) && Date.now() - Number(parsed.ts || 0) < OAUTH_TARGET_TTL_MS) {
         target = parsed.target;
       }
     }
   } catch {
     // ignore
   }
-  return target || 'recipient';
+  return isValidPortal(target) ? target : '';
+}
+
+function resolveEffectiveActivePortal(auth, supabaseUser = null) {
+  if (isUsingLiveSupabase()) {
+    if (!supabaseUser) return null;
+    if (isValidPortal(auth?.activePortal)) {
+      if (!auth.activePortalUid || auth.activePortalUid === supabaseUser.id) {
+        return auth.activePortal;
+      }
+    }
+    if (
+      auth?.adminSession?.viaSupabase &&
+      String(auth.adminSession.email || '').trim().toLowerCase() ===
+        String(supabaseUser.email || '').trim().toLowerCase()
+    ) {
+      return 'admin';
+    }
+    const pathPortal = inferPortalFromPath();
+    if (pathPortal === 'admin' || pathPortal === 'rider') {
+      return pathPortal;
+    }
+    return 'recipient';
+  }
+  if (!isDemoModeAllowed()) return null;
+  if (auth?.activePortal === 'admin' && auth.adminSession?.email) return 'admin';
+  if (auth?.activePortal === 'recipient' && auth.recipientSession?.email) return 'recipient';
+  if (auth?.adminSession?.email) return 'admin';
+  if (auth?.recipientSession?.email) return 'recipient';
+  return null;
 }
 
 function cleanOAuthQueryParams() {
@@ -222,6 +289,8 @@ function notifyAuthListeners() {
 
 function defaultAuthState() {
   return {
+    activePortal: null,
+    activePortalUid: null,
     recipientSession: null,
     adminSession: null,
     oauthError: null,
@@ -235,6 +304,8 @@ function readLocalAuth() {
   try {
     const parsed = JSON.parse(raw);
     return {
+      activePortal: isValidPortal(parsed.activePortal) ? parsed.activePortal : null,
+      activePortalUid: typeof parsed.activePortalUid === 'string' ? parsed.activePortalUid : null,
       recipientSession: parsed.recipientSession || null,
       adminSession: parsed.adminSession || null,
       oauthError: parsed.oauthError || null,
@@ -260,11 +331,11 @@ function writeLocalAuth(nextState) {
 
 async function handleSupabaseSessionUpdate(event, session) {
   const nextUid = session?.user?.id || null;
-  const pendingAdminTarget = peekOAuthTargetPortal() === 'admin';
+  const pendingTargetPortal = peekOAuthTargetPortal();
 
   // Initial duplicate event, token refreshes, and focus-triggered SIGNED_IN for the already-hydrated user do not need DB re-hydration
   if (
-    !pendingAdminTarget &&
+    !pendingTargetPortal &&
     (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
     initialAuthHandled &&
     nextUid === lastHandledAuthUid
@@ -307,11 +378,17 @@ async function handleSupabaseSessionUpdate(event, session) {
       cleanOAuthQueryParams();
       if (isUsingLiveSupabase()) {
         const auth = readLocalAuth();
-        if (auth.recipientSession?.provider === 'google_supabase' || auth.adminSession?.viaSupabase) {
+        if (
+          auth.activePortal ||
+          auth.recipientSession?.provider === 'google_supabase' ||
+          auth.adminSession?.viaSupabase
+        ) {
           oauthCallbackPending = false;
           initialAuthResolved = true;
           writeLocalAuth({
             ...auth,
+            activePortal: null,
+            activePortalUid: null,
             recipientSession:
               auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
             adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
@@ -325,7 +402,18 @@ async function handleSupabaseSessionUpdate(event, session) {
       return;
     }
 
-    const targetPortal = consumeOAuthTargetPortal();
+    const explicitTarget = consumeOAuthTargetPortal();
+    const currentAuth = readLocalAuth();
+    const existingPortalForUid =
+      isValidPortal(currentAuth.activePortal) &&
+      (!currentAuth.activePortalUid || currentAuth.activePortalUid === session.user.id)
+        ? currentAuth.activePortal
+        : '';
+    const targetPortal =
+      explicitTarget ||
+      existingPortalForUid ||
+      resolveEffectiveActivePortal(currentAuth, session.user) ||
+      inferPortalFromPath();
     cleanOAuthQueryParams();
 
     const userEmail = String(session.user.email || '').trim().toLowerCase();
@@ -343,7 +431,10 @@ async function handleSupabaseSessionUpdate(event, session) {
       if (isAdminVerifiedInSupabase() && accessState?.is_admin) {
         writeLocalAuth({
           ...latestAuth,
+          activePortal: 'admin',
+          activePortalUid: session.user.id,
           oauthError: null,
+          recipientSession: null,
           adminSession: {
             email: userEmail,
             signedInAt: new Date().toISOString(),
@@ -351,13 +442,16 @@ async function handleSupabaseSessionUpdate(event, session) {
           },
         });
       } else {
-        // Keep the verified Google session alive on /admin so invited Master Admins
+        // Keep the verified Google session locked to /admin so invited Master Admins
         // can verify & accept their invitation, and applicants can submit or track
         // their normal Admin registration request (pending / rejected / revoked).
         // No elevated permissions exist unless verified by PostgreSQL.
         writeLocalAuth({
           ...latestAuth,
+          activePortal: 'admin',
+          activePortalUid: session.user.id,
           oauthError: null,
+          recipientSession: null,
           adminSession: null,
         });
       }
@@ -370,7 +464,11 @@ async function handleSupabaseSessionUpdate(event, session) {
       initialAuthResolved = true;
       writeLocalAuth({
         ...latestAuth,
+        activePortal: 'rider',
+        activePortalUid: session.user.id,
         oauthError: null,
+        recipientSession: null,
+        adminSession: null,
       });
       return;
     }
@@ -380,7 +478,10 @@ async function handleSupabaseSessionUpdate(event, session) {
     initialAuthResolved = true;
     writeLocalAuth({
       ...auth,
+      activePortal: 'recipient',
+      activePortalUid: session.user.id,
       oauthError: null,
+      adminSession: null,
       recipientSession: {
         email: userEmail,
         name: fullName,
@@ -389,15 +490,6 @@ async function handleSupabaseSessionUpdate(event, session) {
         authUserId: session.user.id,
         signedInAt: new Date().toISOString(),
       },
-      ...(isAdminVerifiedInSupabase() && auth.adminSession?.viaSupabase
-        ? {
-            adminSession: {
-              email: userEmail,
-              signedInAt: auth.adminSession.signedInAt,
-              viaSupabase: true,
-            },
-          }
-        : {}),
     });
   } catch {
     lastHandledAuthUid = null;
@@ -480,12 +572,16 @@ export function getAuthState() {
   const supabaseConfigured = isSupabaseConfigured();
   const hasStoredSupabaseSession =
     supabaseConfigured &&
-    (auth.recipientSession?.provider === 'google_supabase' || hasStoredSupabaseSessionToken());
+    (auth.recipientSession?.provider === 'google_supabase' ||
+      auth.adminSession?.viaSupabase ||
+      Boolean(auth.activePortal) ||
+      hasStoredSupabaseSessionToken());
   const resolving =
     supabaseConfigured &&
     (oauthCallbackPending || (!initialAuthResolved && hasStoredSupabaseSession));
 
   if (isUsingLiveSupabase() && liveSupabaseUser) {
+    const activePortal = resolveEffectiveActivePortal(auth, liveSupabaseUser);
     const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
     const name =
       liveSupabaseUser.user_metadata?.full_name ||
@@ -494,20 +590,31 @@ export function getAuthState() {
 
     return {
       ...auth,
+      activePortal,
       resolving,
-      recipientSession: auth.recipientSession || {
-        email,
-        name,
-        avatarUrl: liveSupabaseUser.user_metadata?.avatar_url || null,
-        provider: 'google_supabase',
-        authUserId: liveSupabaseUser.id,
-        signedInAt: new Date().toISOString(),
-      },
+      // Strictly isolate Student/Recipient session from Admin and Rider sessions
+      recipientSession:
+        activePortal === 'recipient'
+          ? auth.recipientSession || {
+              email,
+              name,
+              avatarUrl: liveSupabaseUser.user_metadata?.avatar_url || null,
+              provider: 'google_supabase',
+              authUserId: liveSupabaseUser.id,
+              signedInAt: new Date().toISOString(),
+            }
+          : null,
+      adminSession: activePortal === 'admin' ? auth.adminSession : null,
     };
   }
+
+  const activePortal = resolveEffectiveActivePortal(auth, null);
   return {
     ...auth,
+    activePortal,
     resolving,
+    recipientSession: activePortal === 'recipient' ? auth.recipientSession : null,
+    adminSession: activePortal === 'admin' ? auth.adminSession : null,
   };
 }
 
@@ -534,6 +641,15 @@ export async function signInWithGoogleOAuth(targetPortal = 'recipient') {
       providerDisabled: true,
       error:
         'Google OAuth is not yet enabled in your Supabase project (Authentication → Providers → Google).',
+    };
+  }
+
+  const currentAuth = readLocalAuth();
+  const currentActivePortal = resolveEffectiveActivePortal(currentAuth, liveSupabaseUser);
+  if (currentActivePortal && currentActivePortal !== targetPortal) {
+    return {
+      ok: false,
+      error: `You are currently signed in to the ${getPortalDisplayName(currentActivePortal)}. Please sign out first before signing in to the ${getPortalDisplayName(targetPortal)}.`,
     };
   }
 
@@ -590,6 +706,13 @@ export function signInWithGoogle({ email, full_name }) {
     normalizedEmail.split('@')[0].replace(/[._-]/g, ' ');
 
   const auth = readLocalAuth();
+  const currentActivePortal = resolveEffectiveActivePortal(auth, null);
+  if (currentActivePortal && currentActivePortal !== 'recipient') {
+    return {
+      ok: false,
+      error: `You are currently signed in to the ${getPortalDisplayName(currentActivePortal)}. Please sign out first before signing in to the Student Portal.`,
+    };
+  }
   const recipientSession = {
     email: normalizedEmail,
     name: resolvedName,
@@ -599,7 +722,10 @@ export function signInWithGoogle({ email, full_name }) {
 
   writeLocalAuth({
     ...auth,
+    activePortal: 'recipient',
+    activePortalUid: null,
     oauthError: null,
+    adminSession: null,
     recipientSession,
   });
 
@@ -612,6 +738,7 @@ export function signInWithGoogle({ email, full_name }) {
 
 export async function signOutRecipient() {
   clearDataServiceCaches();
+  clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {
     lastHandledAuthUid = null;
     liveSupabaseUser = null;
@@ -621,7 +748,11 @@ export async function signOutRecipient() {
   const auth = readLocalAuth();
   writeLocalAuth({
     ...auth,
+    activePortal: null,
+    activePortalUid: null,
+    oauthError: null,
     recipientSession: null,
+    adminSession: null,
   });
 }
 
@@ -681,6 +812,8 @@ export async function deleteMyAccount(userId) {
   const latestAuth = readLocalAuth();
   writeLocalAuth({
     ...latestAuth,
+    activePortal: null,
+    activePortalUid: null,
     recipientSession: null,
     adminSession: null,
     oauthError: null,
@@ -698,6 +831,14 @@ export async function signInAdminWithMagicLink(email) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!normalizedEmail || !normalizedEmail.includes('@')) {
     return { ok: false, error: 'Please enter a valid coordinator email address.' };
+  }
+  const currentAuth = readLocalAuth();
+  const currentActivePortal = resolveEffectiveActivePortal(currentAuth, liveSupabaseUser);
+  if (currentActivePortal && currentActivePortal !== 'admin') {
+    return {
+      ok: false,
+      error: `You are currently signed in to the ${getPortalDisplayName(currentActivePortal)}. Please sign out first before signing in to the Admin Portal.`,
+    };
   }
   setOAuthTargetPortal('admin');
   const { error } = await supabase.auth.signInWithOtp({
@@ -719,18 +860,32 @@ export function signInAdmin(email) {
 
   // If live Supabase is active and the user already has a matching verified session:
   if (isUsingLiveSupabase()) {
+    const auth = readLocalAuth();
+    const currentActivePortal = resolveEffectiveActivePortal(auth, liveSupabaseUser);
+    if (currentActivePortal && currentActivePortal !== 'admin') {
+      return {
+        ok: false,
+        error: `You are currently signed in to the ${getPortalDisplayName(currentActivePortal)}. Please sign out first before signing in to the Admin Portal.`,
+      };
+    }
     if (
       liveSupabaseUser &&
       String(liveSupabaseUser.email || '').toLowerCase() === normalizedEmail &&
       isAdminVerifiedInSupabase()
     ) {
-      const auth = readLocalAuth();
       const adminSession = {
         email: normalizedEmail,
         signedInAt: new Date().toISOString(),
         viaSupabase: true,
       };
-      writeLocalAuth({ ...auth, oauthError: null, adminSession });
+      writeLocalAuth({
+        ...auth,
+        activePortal: 'admin',
+        activePortalUid: liveSupabaseUser.id,
+        oauthError: null,
+        recipientSession: null,
+        adminSession,
+      });
       return { ok: true, session: adminSession };
     }
     return {
@@ -763,6 +918,13 @@ export function signInAdmin(email) {
   }
 
   const auth = readLocalAuth();
+  const currentActivePortal = resolveEffectiveActivePortal(auth, null);
+  if (currentActivePortal && currentActivePortal !== 'admin') {
+    return {
+      ok: false,
+      error: `You are currently signed in to the ${getPortalDisplayName(currentActivePortal)}. Please sign out first before signing in to the Admin Portal.`,
+    };
+  }
   const adminSession = {
     email: normalizedEmail,
     signedInAt: new Date().toISOString(),
@@ -770,7 +932,10 @@ export function signInAdmin(email) {
 
   writeLocalAuth({
     ...auth,
+    activePortal: 'admin',
+    activePortalUid: null,
     oauthError: null,
+    recipientSession: null,
     adminSession,
   });
 
@@ -779,15 +944,17 @@ export function signInAdmin(email) {
 
 export function getActiveAdminSession() {
   if (isUsingLiveSupabase()) {
-    if (liveSupabaseUser && isAdminVerifiedInSupabase()) {
+    const auth = readLocalAuth();
+    if (!liveSupabaseUser) return null;
+    if (resolveEffectiveActivePortal(auth, liveSupabaseUser) !== 'admin') return null;
+    if (isAdminVerifiedInSupabase()) {
       const access = getAdminAccessState();
       if (!access?.is_admin || access?.is_banned) return null;
-      const { adminSession } = readLocalAuth();
-      const email = String(liveSupabaseUser.email || adminSession?.email || '').trim().toLowerCase();
+      const email = String(liveSupabaseUser.email || auth.adminSession?.email || '').trim().toLowerCase();
       if (!email) return null;
       return {
         email,
-        signedInAt: adminSession?.signedInAt || new Date().toISOString(),
+        signedInAt: auth.adminSession?.signedInAt || new Date().toISOString(),
         viaSupabase: true,
         role: access.admin_role,
         isMasterAdmin: Boolean(access.is_master_admin),
@@ -801,7 +968,9 @@ export function getActiveAdminSession() {
   }
   if (!isDemoModeAllowed()) return null;
 
-  const { adminSession } = readLocalAuth();
+  const auth = readLocalAuth();
+  if (resolveEffectiveActivePortal(auth, null) !== 'admin') return null;
+  const { adminSession } = auth;
   if (!adminSession?.email) return null;
   const email = String(adminSession.email || '').trim().toLowerCase();
   const access = getAdminAccessState(email);
@@ -820,6 +989,8 @@ export function getActiveAdminSession() {
 
 export function getAdminPortalAuthUser() {
   if (!isUsingLiveSupabase() || !liveSupabaseUser) return null;
+  const auth = readLocalAuth();
+  if (resolveEffectiveActivePortal(auth, liveSupabaseUser) !== 'admin') return null;
   const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
   const fullName =
     liveSupabaseUser.user_metadata?.full_name ||
@@ -839,6 +1010,7 @@ export function getAdminPortalAuthUser() {
 
 export async function signOutAdmin() {
   clearDataServiceCaches();
+  clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {
     lastHandledAuthUid = null;
     liveSupabaseUser = null;
@@ -848,7 +1020,11 @@ export async function signOutAdmin() {
   const auth = readLocalAuth();
   writeLocalAuth({
     ...auth,
+    activePortal: null,
+    activePortalUid: null,
+    oauthError: null,
     adminSession: null,
+    recipientSession: null,
   });
 }
 
@@ -858,6 +1034,8 @@ export async function signOutAdmin() {
 
 export function getActiveRiderAuthUser() {
   if (!isUsingLiveSupabase() || !liveSupabaseUser) return null;
+  const auth = readLocalAuth();
+  if (resolveEffectiveActivePortal(auth, liveSupabaseUser) !== 'rider') return null;
   const email = String(liveSupabaseUser.email || '').trim().toLowerCase();
   const fullName =
     liveSupabaseUser.user_metadata?.full_name ||
@@ -877,6 +1055,7 @@ export function getActiveRiderAuthUser() {
 
 export async function signOutRider() {
   clearDataServiceCaches();
+  clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {
     lastHandledAuthUid = null;
     liveSupabaseUser = null;
@@ -886,8 +1065,10 @@ export async function signOutRider() {
   const auth = readLocalAuth();
   writeLocalAuth({
     ...auth,
-    recipientSession:
-      auth.recipientSession?.provider === 'google_supabase' ? null : auth.recipientSession,
-    adminSession: auth.adminSession?.viaSupabase ? null : auth.adminSession,
+    activePortal: null,
+    activePortalUid: null,
+    oauthError: null,
+    recipientSession: null,
+    adminSession: null,
   });
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowLeft, Bike, Download, FileCheck2, ShieldCheck, UserX } from 'lucide-react';
 import { getGregorianDateForRamadanDay } from '../utils/dateUtils';
+import { getPortalHomePath } from '../services/authService';
 import { isUsingLiveSupabase } from '../services/dataService';
 
 function MarkazBrandMark() {
@@ -63,7 +64,9 @@ export function PortalNavbar({ settings, auth }) {
   const currentDay = settings?.current_ramadan_day || 14;
   const dateInfo = getGregorianDateForRamadanDay(settings?.ramadan_start_date, currentDay);
   const liveSupabase = isUsingLiveSupabase();
-  const recipientSignedIn = Boolean(auth?.recipientSession);
+  const activePortal = auth?.activePortal || null;
+  const portalHome = activePortal ? getPortalHomePath(activePortal) : '/';
+  const recipientSignedIn = activePortal === 'recipient' && Boolean(auth?.recipientSession);
 
   const isRiderRoute = location.pathname.startsWith('/rider');
   const isAdminRoute = location.pathname.startsWith('/admin');
@@ -80,7 +83,7 @@ export function PortalNavbar({ settings, auth }) {
           }`}
         >
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <Link to="/" className="shrink-0" aria-label="Markaz Sehri Home">
+            <Link to={portalHome} className="shrink-0" aria-label="Markaz Sehri Home">
               <MarkazBrandMark />
             </Link>
 
@@ -109,33 +112,37 @@ export function PortalNavbar({ settings, auth }) {
           <div className="flex shrink-0 items-center gap-2">
             {isRiderRoute ? (
               <>
-                <span className="hidden items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-1.5 text-[11px] font-bold text-[#191817] sm:inline-flex">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-1.5 text-[11px] font-bold text-[#191817]">
                   <Bike className="h-3.5 w-3.5 text-[#E66B50]" />
                   <span>Rider Dispatch</span>
                 </span>
-                <Link
-                  to="/"
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:px-3.5 sm:py-2"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-                  <span className="sm:hidden">Main</span>
-                  <span className="hidden sm:inline">Main Sign In</span>
-                </Link>
+                {!activePortal ? (
+                  <Link
+                    to="/"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:px-3.5 sm:py-2"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                    <span className="sm:hidden">Main</span>
+                    <span className="hidden sm:inline">Main Sign In</span>
+                  </Link>
+                ) : null}
               </>
             ) : isAdminRoute ? (
               <>
-                <span className="hidden items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#191817] px-3 py-1.5 text-[11px] font-bold text-[#F3B34F] sm:inline-flex">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#191817] px-3 py-1.5 text-[11px] font-bold text-[#F3B34F]">
                   <ShieldCheck className="h-3.5 w-3.5" />
                   <span>Admin Portal</span>
                 </span>
-                <Link
-                  to="/"
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:px-3.5 sm:py-2"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-                  <span className="sm:hidden">Main</span>
-                  <span className="hidden sm:inline">Main Sign In</span>
-                </Link>
+                {!activePortal ? (
+                  <Link
+                    to="/"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:px-3.5 sm:py-2"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+                    <span className="sm:hidden">Main</span>
+                    <span className="hidden sm:inline">Main Sign In</span>
+                  </Link>
+                ) : null}
               </>
             ) : isDeleteAccountRoute || isPrivacyPolicyRoute ? (
               <>
@@ -148,7 +155,7 @@ export function PortalNavbar({ settings, auth }) {
                   <span>{isDeleteAccountRoute ? 'Account Deletion' : 'Privacy Policy'}</span>
                 </span>
                 <Link
-                  to="/"
+                  to={portalHome}
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1.5 text-xs font-bold text-[#191817] transition hover:bg-[#E5DAC8] sm:px-3.5 sm:py-2"
                 >
                   <ArrowLeft className="h-3.5 w-3.5 shrink-0" />

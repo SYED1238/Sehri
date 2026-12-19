@@ -11,7 +11,12 @@ import {
   UserCheck,
 } from 'lucide-react';
 
+import { useMarkazState } from '../hooks/useMarkazState';
+import { getPortalHomePath } from '../services/authService';
+
 export function PrivacyPolicyPage() {
+  const { auth } = useMarkazState();
+  const portalHome = auth?.activePortal ? getPortalHomePath(auth.activePortal) : '/';
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-16">
       {/* Header Hero Card */}
@@ -52,7 +57,7 @@ export function PrivacyPolicyPage() {
             <Trash2 className="h-3.5 w-3.5" />
             <span>Account &amp; Data Deletion</span>
           </Link>
-          <Link to="/" className="fb-btn-cream text-xs">
+          <Link to={portalHome} className="fb-btn-cream text-xs">
             <span>Open Markaz Sehri</span>
           </Link>
         </div>

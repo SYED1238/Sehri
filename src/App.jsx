@@ -4,6 +4,7 @@ import { ToastProvider } from './components/ToastProvider';
 import { PortalNavbar } from './components/PortalNavbar';
 import { PlatformGate } from './components/PlatformGate';
 import { useMarkazState } from './hooks/useMarkazState';
+import { getPortalHomePath } from './services/authService';
 import { RecipientPortal } from './portals/RecipientPortal';
 import { DeleteAccountPage } from './pages/DeleteAccountPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
@@ -106,8 +107,16 @@ function RouteLoadingFallback() {
   );
 }
 
+function PortalRouteGuard({ portal, auth, children }) {
+  if (!auth?.resolving && auth?.activePortal && auth.activePortal !== portal) {
+    return <Navigate to={getPortalHomePath(auth.activePortal)} replace />;
+  }
+  return children;
+}
+
 function AppShell() {
   const { settings, auth } = useMarkazState();
+  const fallbackTarget = auth?.activePortal ? getPortalHomePath(auth.activePortal) : '/';
 
   return (
     <PlatformGate settings={settings}>
@@ -116,12 +125,33 @@ function AppShell() {
         <main className="px-3 pt-4 sm:px-6 sm:pt-6">
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
-              <Route path="/" element={<RecipientPortal />} />
-              <Route path="/rider" element={<RiderPortal />} />
-              <Route path="/admin" element={<AdminPortal />} />
+              <Route
+                path="/"
+                element={
+                  <PortalRouteGuard portal="recipient" auth={auth}>
+                    <RecipientPortal />
+                  </PortalRouteGuard>
+                }
+              />
+              <Route
+                path="/rider"
+                element={
+                  <PortalRouteGuard portal="rider" auth={auth}>
+                    <RiderPortal />
+                  </PortalRouteGuard>
+                }
+              />
+              <Route
+                path="/admin"
+                element={
+                  <PortalRouteGuard portal="admin" auth={auth}>
+                    <AdminPortal />
+                  </PortalRouteGuard>
+                }
+              />
               <Route path="/delete-account" element={<DeleteAccountPage />} />
               <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
+              <Route path="*" element={<Navigate to={fallbackTarget} replace />} />
             </Routes>
           </Suspense>
         </main>
