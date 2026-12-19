@@ -686,6 +686,11 @@ export function RiderPortal() {
                               {distKm.toFixed(1)} km away
                             </span>
                           ) : null}
+                          {hostel.location_scope === 'group_private' ? (
+                            <span className="rounded-full bg-[#191817] px-2.5 py-0.5 text-[10px] font-extrabold text-[#F3B34F] uppercase">
+                              Group Stay
+                            </span>
+                          ) : null}
                           {hostel.parent_hostel_name ? (
                             <span className="rounded-full bg-[#F3B34F]/25 px-2.5 py-0.5 text-[10px] font-extrabold text-[#8B5A12]">
                               Beside: {hostel.parent_hostel_name}

@@ -16,6 +16,7 @@ import { getGoogleMapsSearchUrl, reverseGeocode } from '../../services/mapsServi
 import {
   encodeHostelNotes,
   formatPinTitle,
+  isGroupPrivateLocation,
   LOCATION_CATEGORY_OPTIONS,
   parseHostelMeta,
 } from '../../utils/hostelUtils';
@@ -65,7 +66,10 @@ export function AdminHostelsTab({
   };
 
   const mainHostels = useMemo(
-    () => summary.rows.map((r) => r.hostel).filter((h) => !h.parent_hostel_id),
+    () =>
+      summary.rows
+        .map((r) => r.hostel)
+        .filter((h) => !h.parent_hostel_id && !isGroupPrivateLocation(h)),
     [summary.rows]
   );
 
@@ -285,6 +289,7 @@ export function AdminHostelsTab({
         {summary.rows.map(({ hostel, parentHostel, approvedResidents, packagesToPack, dispatch }) => {
           const assignedCount = users.filter((u) => u.hostel_id === hostel.id).length;
           const isSub = Boolean(parentHostel);
+          const isPrivateGroup = isGroupPrivateLocation(hostel);
           const meta = parseHostelMeta(hostel);
 
           return (
@@ -315,6 +320,11 @@ export function AdminHostelsTab({
                         <h3 className="font-display text-sm font-extrabold text-[#191817]">
                           {hostel.name}
                         </h3>
+                        {isPrivateGroup ? (
+                          <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[10px] font-extrabold text-[#F3B34F]">
+                            Private Group
+                          </span>
+                        ) : null}
                         {meta.badgeLabel && meta.badgeLabel !== 'Hostel' ? (
                           <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2 py-0.5 text-[10px] font-bold text-[#5C544D]">
                             {meta.badgeLabel}
@@ -369,7 +379,7 @@ export function AdminHostelsTab({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!isSub ? (
+                  {!isSub && !isPrivateGroup ? (
                     <button
                       type="button"
                       onClick={() => openAddModal(hostel)}
@@ -410,14 +420,23 @@ export function AdminHostelsTab({
                     <Edit3 className="h-3.5 w-3.5" />
                     <span>Edit</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeleteTarget({ hostel, assignedCount })}
-                    className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
-                    aria-label={`Delete ${hostel.name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {isPrivateGroup ? (
+                    <span
+                      className="inline-flex min-h-[36px] items-center rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 text-[10px] font-bold text-[#82786F]"
+                      title="Private Group locations preserve history — manage via Groups tab (Suspend)."
+                    >
+                      Protected
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget({ hostel, assignedCount })}
+                      className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[#E66B50]/35 bg-[#FCEAE6] text-[#9E3520] hover:bg-[#FAD7CF]"
+                      aria-label={`Delete ${hostel.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

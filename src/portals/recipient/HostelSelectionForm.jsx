@@ -1,45 +1,86 @@
 import React, { useMemo, useState } from 'react';
-import { encodeHostelNotes } from '../../utils/hostelUtils';
+import {
+  encodeHostelNotes,
+  isValidLatLng,
+  parseHostelMeta,
+  validateExactLocationPin,
+} from '../../utils/hostelUtils';
 import { StepHostelSelection } from './onboarding/StepHostelSelection';
 
 export function HostelSelectionForm({
   googleSession,
   profileUser,
   approvedHostels,
+  groupState = null,
+  initialMode = 'existing',
+  initialHostel = null,
   isResubmitting = false,
   onEditProfile,
   onSubmit,
+  onCreateGroup,
+  onLookupGroup,
+  onRequestJoin,
+  onRefreshGroup,
+  onNotify,
   onCancelResubmit,
 }) {
   const mainApprovedHostels = useMemo(
-    () => approvedHostels.filter((h) => !h.parent_hostel_id),
+    () =>
+      approvedHostels.filter(
+        (h) => !h.parent_hostel_id && (h.location_scope || 'directory') === 'directory'
+      ),
     [approvedHostels]
   );
 
-  const [hostelState, setHostelState] = useState(() => ({
-    hostelMode: 'existing',
-    searchQuery: '',
-    selectedHostelId:
-      profileUser?.hostel_id && approvedHostels.some((h) => h.id === profileUser.hostel_id)
-        ? profileUser.hostel_id
-        : '',
-    focusTrigger: 0,
-    parentHostelId: mainApprovedHostels[0]?.id || '',
-    locationCategory: 'hostel',
-    customLocationType: '',
-    newHostelName: '',
-    newHostelAddress: '',
-    newHostelLandmark: '',
-    newHostelPhone: '',
-    newHostelPhone2: '',
-    newHostelNotes: '',
-    coords: {
-      lat: mainApprovedHostels[0]?.lat || 12.9716,
-      lng: mainApprovedHostels[0]?.lng || 77.6095,
-    },
-    pickerFullscreenTrigger: 0,
-    tappedMapSpot: null,
-  }));
+  const initialHostelMeta = useMemo(
+    () => (initialHostel ? parseHostelMeta(initialHostel) : null),
+    [initialHostel]
+  );
+
+  const [hostelState, setHostelState] = useState(() => {
+    const startMode =
+      initialMode === 'beside' || initialMode === 'new' || initialMode === 'group'
+        ? initialMode
+        : initialHostel?.status === 'rejected' &&
+            (initialHostel.location_scope || 'directory') === 'directory'
+          ? initialHostel.parent_hostel_id
+            ? 'beside'
+            : 'new'
+          : 'existing';
+
+    const hasInitialRejectedCoords =
+      initialHostel?.status === 'rejected' &&
+      isValidLatLng(initialHostel.lat, initialHostel.lng);
+
+    return {
+      hostelMode: startMode,
+      besideStayType: 'individual', // 'individual' | 'group'
+      searchQuery: '',
+      selectedHostelId:
+        profileUser?.hostel_id && approvedHostels.some((h) => h.id === profileUser.hostel_id)
+          ? profileUser.hostel_id
+          : '',
+      focusTrigger: 0,
+      parentHostelId:
+        initialHostel?.parent_hostel_id || mainApprovedHostels[0]?.id || '',
+      locationCategory: initialHostelMeta?.categoryId || 'hostel',
+      customLocationType: initialHostelMeta?.customType || '',
+      newHostelName: initialHostel?.status === 'rejected' ? initialHostel.name || '' : '',
+      newHostelAddress: initialHostel?.status === 'rejected' ? initialHostel.address || '' : '',
+      newHostelLandmark: initialHostel?.status === 'rejected' ? initialHostel.landmark || '' : '',
+      newHostelPhone: initialHostel?.status === 'rejected' ? initialHostel.pickup_phone || '' : '',
+      newHostelPhone2:
+        initialHostel?.status === 'rejected' ? initialHostel.pickup_phone_2 || '' : '',
+      newHostelNotes: initialHostel?.status === 'rejected' ? initialHostelMeta?.cleanNotes || '' : '',
+      // Start with NO silently confirmed default coordinates!
+      coords: hasInitialRejectedCoords
+        ? { lat: Number(initialHostel.lat), lng: Number(initialHostel.lng) }
+        : null,
+      pinConfirmed: false,
+      pickerFullscreenTrigger: 0,
+      tappedMapSpot: null,
+    };
+  });
 
   const [hostelTouched, setHostelTouched] = useState({
     newHostelName: false,
@@ -84,10 +125,18 @@ export function HostelSelectionForm({
     e.preventDefault();
     if (isSubmitting) return;
 
+    // Group creation & join handle their own validated submit actions
+    if (
+      hostelState.hostelMode === 'group' ||
+      (hostelState.hostelMode === 'beside' && hostelState.besideStayType === 'group')
+    ) {
+      return;
+    }
+
     if (hostelState.hostelMode === 'existing') {
       if (!hostelState.selectedHostelId) {
         setHostelError(
-          'Please select an approved hostel from the list or map, or switch to Beside / New Pin.'
+          'Please select an approved hostel from the list or map, or switch to Beside / Single Person / Group Stay.'
         );
         return;
       }
@@ -114,7 +163,7 @@ export function HostelSelectionForm({
     });
 
     if (hostelState.hostelMode === 'beside' && !hostelState.parentHostelId) {
-      setHostelError('Please choose which hostel you live beside.');
+      setHostelError('Please choose which approved hostel you stay beside.');
       return;
     }
     if (
@@ -123,6 +172,16 @@ export function HostelSelectionForm({
       !hostelState.newHostelLandmark.trim()
     ) {
       setHostelError('Please provide the place name, address, and nearby landmark.');
+      return;
+    }
+
+    // Mandatory exact map pin validation for Single Person & Beside Individual
+    const pinCheck = validateExactLocationPin({
+      coords: hostelState.coords,
+      pinConfirmed: hostelState.pinConfirmed,
+    });
+    if (!pinCheck.ok) {
+      setHostelError(pinCheck.error);
       return;
     }
 
@@ -145,8 +204,9 @@ export function HostelSelectionForm({
             hostelState.customLocationType,
             hostelState.newHostelNotes
           ),
-          lat: hostelState.coords.lat,
-          lng: hostelState.coords.lng,
+          lat: pinCheck.coords.lat,
+          lng: pinCheck.coords.lng,
+          location_confirmed: true,
         },
       });
     } catch (err) {
@@ -161,6 +221,7 @@ export function HostelSelectionForm({
       <StepHostelSelection
         approvedHostels={approvedHostels}
         profilePreview={baseProfile}
+        groupState={groupState}
         hostelState={hostelState}
         onUpdateHostelState={updateHostelState}
         hostelTouched={hostelTouched}
@@ -169,6 +230,11 @@ export function HostelSelectionForm({
         }
         onEditProfile={onEditProfile}
         onCancelResubmit={onCancelResubmit}
+        onCreateGroup={onCreateGroup}
+        onLookupGroup={onLookupGroup}
+        onRequestJoin={onRequestJoin}
+        onRefreshGroup={onRefreshGroup}
+        onNotify={onNotify}
         isResubmitting={isResubmitting}
         isSubmitting={isSubmitting}
         error={hostelError}

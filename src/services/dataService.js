@@ -6,6 +6,15 @@ import {
   resolveEffectiveDispatch,
 } from '../utils/dateUtils.js';
 
+import {
+  generateLocalGroupCode,
+  isGroupPrivateLocation,
+  isLocationReviewed,
+  normalizeGroupCode,
+  validateExactLocationPin,
+  isValidGroupCode,
+} from '../utils/hostelUtils.js';
+
 const STORAGE_KEY = 'markaz_sehri_db_v1';
 const RIDER_PIN_STORAGE_KEY = 'markaz_sehri_rider_pin_session_v1';
 const FALLBACK_DELETION_REQUESTS_KEY = 'markaz_sehri_deletion_requests_fallback_v1';
@@ -17,8 +26,22 @@ const RIDER_SYNC_CHANNEL_NAME = 'markaz-rider-sync';
 
 const PUBLIC_HOSTEL_COLUMNS =
   'id,name,address,landmark,parent_hostel_id,lat,lng,status,notes';
-const ADMIN_HOSTEL_COLUMNS =
+const LEGACY_ADMIN_HOSTEL_COLUMNS =
   'id,name,address,landmark,pickup_phone,pickup_phone_2,parent_hostel_id,lat,lng,status,submitted_by_user_id,notes,created_at';
+const ADMIN_HOSTEL_COLUMNS =
+  `${LEGACY_ADMIN_HOSTEL_COLUMNS},location_scope,location_confirmed_by_user,location_reviewed_at,location_reviewed_by,rejection_reason,updated_at`;
+const STAY_GROUP_COLUMNS =
+  'id,group_name,group_code,created_by_user_id,location_hostel_id,status,created_at,approved_at,approved_by,suspended_at,suspended_by,rejection_reason,updated_at';
+const GROUP_MEMBERSHIP_COLUMNS =
+  'id,group_id,user_id,role,status,joined_at,left_at,created_at';
+const GROUP_JOIN_REQUEST_COLUMNS =
+  'id,group_id,user_id,status,requested_at,reviewed_at,reviewed_by,rejection_reason';
+const EMPTY_GROUP_STATE = {
+  active_membership: null,
+  group: null,
+  latest_join_request: null,
+  past_membership: null,
+};
 const LEGACY_USER_COLUMNS =
   'id,email,full_name,phone,gender,college,course,semester,student_id,room_number,role,hostel_id,people_count,status,created_at';
 const STRUCTURED_PROFILE_FIELDS = [
@@ -81,6 +104,8 @@ let lastSyncedAt = 0;
 let hostelsLastSyncedAt = 0;
 let visibilityListenerAttached = false;
 let structuredProfileSchemaReady = true;
+let groupSchemaReady = true;
+let hostelReviewSchemaReady = true;
 let publicBootstrapRpcAvailable = true;
 let recipientBootstrapRpcAvailable = true;
 
@@ -165,6 +190,7 @@ function saveRecipientBundleSnapshot(authUserId, cache) {
     linkedAuthUserId: authUserId,
     user: linkedUser,
     assignedHostel,
+    myGroupState: cache?.myGroupState || EMPTY_GROUP_STATE,
     overrides: Array.isArray(cache?.availability_overrides) ? cache.availability_overrides : [],
     dispatches: Array.isArray(cache?.daily_dispatches) ? cache.daily_dispatches : [],
     currentRamadanDay: Number(cache?.app_settings?.current_ramadan_day) || 14,
@@ -176,8 +202,13 @@ function readRecipientBundleSnapshot(authUserId, expectedDay) {
   const entry = readJsonCache(getRecipientCacheKey(authUserId), RECIPIENT_CACHE_TTL_MS);
   if (!entry?.data || entry.data.linkedAuthUserId !== authUserId) return null;
   const user = normalizeUserRecord(entry.data.user);
+  const gState = entry.data.myGroupState || EMPTY_GROUP_STATE;
+  const hasPendingGroupWork =
+    gState?.group?.status === 'pending' || gState?.latest_join_request?.status === 'pending';
   const ttl =
-    user && user.status === 'approved' ? RECIPIENT_CACHE_TTL_MS : PENDING_RECIPIENT_CACHE_TTL_MS;
+    user && user.status === 'approved' && !hasPendingGroupWork
+      ? RECIPIENT_CACHE_TTL_MS
+      : PENDING_RECIPIENT_CACHE_TTL_MS;
   if (Date.now() - entry.ts > ttl) return null;
   if (expectedDay !== undefined && Number(entry.data.currentRamadanDay) !== Number(expectedDay)) {
     return null;
@@ -185,6 +216,7 @@ function readRecipientBundleSnapshot(authUserId, expectedDay) {
   return {
     user,
     assignedHostel: entry.data.assignedHostel || null,
+    myGroupState: gState,
     overrides: Array.isArray(entry.data.overrides) ? entry.data.overrides : [],
     dispatches: Array.isArray(entry.data.dispatches) ? entry.data.dispatches : [],
     ts: entry.ts,
@@ -245,6 +277,7 @@ let backendState = {
   mode: isSupabaseConfigured() ? 'checking' : 'local_fallback', // 'checking' | 'supabase' | 'local_fallback'
   schemaReady: false,
   inventorySchemaReady: true,
+  groupSchemaReady: true,
   googleOAuthEnabled: null,
   lastError: null,
   hydrating: false,
@@ -253,6 +286,10 @@ let backendState = {
 let remoteCache = {
   hostels: [],
   users: [],
+  stay_groups: [],
+  group_memberships: [],
+  group_join_requests: [],
+  myGroupState: { ...EMPTY_GROUP_STATE },
   availability_overrides: [],
   daily_dispatches: [],
   deletion_requests: [],
@@ -491,6 +528,30 @@ function omitStudentDetailFields(obj) {
   return next;
 }
 
+function getActiveAdminHostelColumns() {
+  return hostelReviewSchemaReady ? ADMIN_HOSTEL_COLUMNS : LEGACY_ADMIN_HOSTEL_COLUMNS;
+}
+
+async function runAdminHostelSelect(buildQuery) {
+  const res = await buildQuery(getActiveAdminHostelColumns());
+  if (
+    res?.error &&
+    hostelReviewSchemaReady &&
+    [
+      'location_scope',
+      'location_confirmed_by_user',
+      'location_reviewed_at',
+      'location_reviewed_by',
+      'rejection_reason',
+      'updated_at',
+    ].some((col) => isMissingColumnError(res.error, col))
+  ) {
+    hostelReviewSchemaReady = false;
+    return buildQuery(LEGACY_ADMIN_HOSTEL_COLUMNS);
+  }
+  return res;
+}
+
 async function runUserSelectWithSchemaFallback(buildQuery) {
   const activeCols = getActiveUserColumns();
   const res = await buildQuery(activeCols);
@@ -529,7 +590,12 @@ function readLocalDb() {
     const seedUserById = new Map(seedData.users.map((u) => [u.id, u]));
     let migrated = false;
     parsed.hostels = parsed.hostels.map((h) => {
-      if (h.pickup_phone === undefined || h.parent_hostel_id === undefined) {
+      if (
+        h.pickup_phone === undefined ||
+        h.parent_hostel_id === undefined ||
+        h.location_scope === undefined ||
+        h.rejection_reason === undefined
+      ) {
         const seedMatch = seedById.get(h.id);
         migrated = true;
         return {
@@ -537,6 +603,11 @@ function readLocalDb() {
           pickup_phone: h.pickup_phone ?? seedMatch?.pickup_phone ?? '',
           pickup_phone_2: h.pickup_phone_2 ?? seedMatch?.pickup_phone_2 ?? '',
           parent_hostel_id: h.parent_hostel_id ?? seedMatch?.parent_hostel_id ?? null,
+          location_scope: h.location_scope ?? 'directory',
+          location_confirmed_by_user: Boolean(h.location_confirmed_by_user),
+          location_reviewed_at: h.location_reviewed_at ?? null,
+          location_reviewed_by: h.location_reviewed_by ?? null,
+          rejection_reason: h.rejection_reason ?? '',
         };
       }
       return h;
@@ -592,6 +663,18 @@ function readLocalDb() {
     }
     if (!Array.isArray(parsed.inventory_items)) {
       parsed.inventory_items = (seedData.inventory_items || []).map(normalizeInventoryItemRow);
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.stay_groups)) {
+      parsed.stay_groups = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.group_memberships)) {
+      parsed.group_memberships = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.group_join_requests)) {
+      parsed.group_join_requests = [];
       migrated = true;
     }
     if (migrated) {
@@ -843,11 +926,13 @@ async function flushScopedRealtimeSync() {
 
     if (scopes.has('hostels')) {
       if (nextCache.isAdminVerified) {
-        const hostelsRes = await supabase
-          .from('hostels')
-          .select(ADMIN_HOSTEL_COLUMNS)
-          .order('created_at', { ascending: true })
-          .limit(500);
+        const hostelsRes = await runAdminHostelSelect((cols) =>
+          supabase
+            .from('hostels')
+            .select(cols)
+            .order('created_at', { ascending: true })
+            .limit(500)
+        );
         if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
           nextCache.hostels = hostelsRes.data;
           hostelsLastSyncedAt = Date.now();
@@ -861,6 +946,66 @@ async function flushScopedRealtimeSync() {
           hostelsLastSyncedAt = Date.now();
           changed = true;
         }
+      }
+    }
+
+    if (scopes.has('groups') && nextCache.isAdminVerified && backendState.groupSchemaReady) {
+      const [grpRes, memRes, jrRes, usersRes, hostelsRes] = await Promise.all([
+        supabase
+          .from('stay_groups')
+          .select(STAY_GROUP_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('group_memberships')
+          .select(GROUP_MEMBERSHIP_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(2000),
+        supabase
+          .from('group_join_requests')
+          .select(GROUP_JOIN_REQUEST_COLUMNS)
+          .order('requested_at', { ascending: false })
+          .limit(1000),
+        fetchAllPages(
+          (from, to) =>
+            runUserSelectWithSchemaFallback((cols) =>
+              supabase
+                .from('users')
+                .select(cols)
+                .order('created_at', { ascending: false })
+                .range(from, to)
+            ),
+          1000,
+          5000
+        ),
+        runAdminHostelSelect((cols) =>
+          supabase
+            .from('hostels')
+            .select(cols)
+            .order('created_at', { ascending: true })
+            .limit(500)
+        ),
+      ]);
+      if (!grpRes.error && Array.isArray(grpRes.data)) {
+        nextCache.stay_groups = grpRes.data;
+        changed = true;
+      }
+      if (!memRes.error && Array.isArray(memRes.data)) {
+        nextCache.group_memberships = memRes.data;
+        changed = true;
+      }
+      if (!jrRes.error && Array.isArray(jrRes.data)) {
+        nextCache.group_join_requests = jrRes.data;
+        changed = true;
+      }
+      if (!usersRes.error && Array.isArray(usersRes.data)) {
+        nextCache.users = usersRes.data.map(normalizeUserRecord).filter(Boolean);
+        changed = true;
+      }
+      if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
+        nextCache.hostels = hostelsRes.data;
+        hostelsLastSyncedAt = Date.now();
+        changed = true;
       }
     }
 
@@ -974,6 +1119,15 @@ function syncRealtimeSubscriptions() {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_items' }, () => {
         scheduleRealtimeSync('inventory');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'stay_groups' }, () => {
+        scheduleRealtimeSync('groups');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_memberships' }, () => {
+        scheduleRealtimeSync('groups');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'group_join_requests' }, () => {
+        scheduleRealtimeSync('groups');
       })
       .subscribe();
   } else if (hasRider) {
@@ -1191,6 +1345,10 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         app_settings: applyPublicConfigToSettings(remoteCache.app_settings, publicCfg || {}),
         hostels: Array.isArray(publicHostels) ? publicHostels : remoteCache.hostels,
         users: [],
+        stay_groups: [],
+        group_memberships: [],
+        group_join_requests: [],
+        myGroupState: { ...EMPTY_GROUP_STATE },
         availability_overrides: [],
         daily_dispatches: [],
         deletion_requests: [],
@@ -1248,6 +1406,10 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
           app_settings: applyPublicConfigToSettings(remoteCache.app_settings, cachedConfigEntry.data),
           hostels: mergedHostels,
           users: cachedRecipient.user ? [cachedRecipient.user] : [],
+          stay_groups: [],
+          group_memberships: [],
+          group_join_requests: [],
+          myGroupState: cachedRecipient.myGroupState || { ...EMPTY_GROUP_STATE },
           availability_overrides: cachedRecipient.overrides,
           daily_dispatches: cachedRecipient.dispatches,
           deletion_requests: [],
@@ -1277,6 +1439,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
     let isAdmin = false;
     let linkedUser = null;
     let assignedHostel = null;
+    let prefetchedGroupState = null;
     let prefetchedOverrides = null;
     let prefetchedDispatches = null;
     let publicHostels = hasFreshPublicHostels && !isAdminHint ? cachedHostelsEntry.data : null;
@@ -1295,6 +1458,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         isAdmin = Boolean(bootRes.data.is_admin);
         linkedUser = normalizeUserRecord(bootRes.data.user);
         assignedHostel = bootRes.data.assigned_hostel || null;
+        prefetchedGroupState = bootRes.data.group_state || null;
         prefetchedOverrides = Array.isArray(bootRes.data.overrides) ? bootRes.data.overrides : [];
         prefetchedDispatches = Array.isArray(bootRes.data.dispatches) ? bootRes.data.dispatches : [];
         linkedAuthUserId = authUid;
@@ -1409,68 +1573,96 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
       const minDay = Math.max(1, currentDay - 1);
       adminOverrideWindowStart = minDay;
 
-      const [hostelsRes, usersRes, ovrRes, dispRes, settingsRes, delRes, invCatRes, invItemRes] =
-        await Promise.all([
+      const [
+        hostelsRes,
+        usersRes,
+        ovrRes,
+        dispRes,
+        settingsRes,
+        delRes,
+        invCatRes,
+        invItemRes,
+        grpRes,
+        memRes,
+        jrRes,
+      ] = await Promise.all([
+        runAdminHostelSelect((cols) =>
           supabase
             .from('hostels')
-            .select(ADMIN_HOSTEL_COLUMNS)
+            .select(cols)
             .order('created_at', { ascending: true })
-            .limit(500),
-          fetchAllPages(
-            (from, to) =>
-              runUserSelectWithSchemaFallback((cols) =>
-                supabase
-                  .from('users')
-                  .select(cols)
-                  .order('created_at', { ascending: false })
-                  .range(from, to)
-              ),
-            1000,
-            5000
-          ),
-          // Scope Admin overrides to yesterday + today + upcoming days to stay lean at 500+ users;
-          // older days & full 30-day user calendars load lazily via ensureAdminDayLoaded / ensureAdminUserOverridesLoaded.
-          fetchAllPages(
-            (from, to) =>
+            .limit(500)
+        ),
+        fetchAllPages(
+          (from, to) =>
+            runUserSelectWithSchemaFallback((cols) =>
               supabase
-                .from('availability_overrides')
-                .select(OVERRIDE_COLUMNS)
-                .gte('ramadan_day', minDay)
-                .order('ramadan_day', { ascending: true })
-                .order('id', { ascending: true })
-                .range(from, to),
-            1000,
-            15000
-          ),
-          fetchAllPages(
-            (from, to) =>
-              supabase
-                .from('daily_dispatches')
-                .select(DISPATCH_COLUMNS)
-                .gte('ramadan_day', minDay)
-                .order('ramadan_day', { ascending: false })
-                .order('hostel_id', { ascending: true })
-                .range(from, to),
-            1000,
-            2000
-          ),
-          supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
-          supabase
-            .from('deletion_requests')
-            .select(DELETION_REQUEST_COLUMNS)
-            .order('requested_at', { ascending: false })
-            .limit(500),
-          supabase
-            .from('inventory_categories')
-            .select(INVENTORY_CATEGORY_COLUMNS)
-            .order('created_at', { ascending: true })
-            .limit(200),
-          supabase
-            .from('inventory_items')
-            .select(INVENTORY_ITEM_COLUMNS)
-            .order('name', { ascending: true })
-            .limit(1000),
-        ]);
+                .from('users')
+                .select(cols)
+                .order('created_at', { ascending: false })
+                .range(from, to)
+            ),
+          1000,
+          5000
+        ),
+        // Scope Admin overrides to yesterday + today + upcoming days to stay lean at 500+ users;
+        // older days & full 30-day user calendars load lazily via ensureAdminDayLoaded / ensureAdminUserOverridesLoaded.
+        fetchAllPages(
+          (from, to) =>
+            supabase
+              .from('availability_overrides')
+              .select(OVERRIDE_COLUMNS)
+              .gte('ramadan_day', minDay)
+              .order('ramadan_day', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to),
+          1000,
+          15000
+        ),
+        fetchAllPages(
+          (from, to) =>
+            supabase
+              .from('daily_dispatches')
+              .select(DISPATCH_COLUMNS)
+              .gte('ramadan_day', minDay)
+              .order('ramadan_day', { ascending: false })
+              .order('hostel_id', { ascending: true })
+              .range(from, to),
+          1000,
+          2000
+        ),
+        supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle(),
+        supabase
+          .from('deletion_requests')
+          .select(DELETION_REQUEST_COLUMNS)
+          .order('requested_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('inventory_categories')
+          .select(INVENTORY_CATEGORY_COLUMNS)
+          .order('created_at', { ascending: true })
+          .limit(200),
+        supabase
+          .from('inventory_items')
+          .select(INVENTORY_ITEM_COLUMNS)
+          .order('name', { ascending: true })
+          .limit(1000),
+        supabase
+          .from('stay_groups')
+          .select(STAY_GROUP_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('group_memberships')
+          .select(GROUP_MEMBERSHIP_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(2000),
+        supabase
+          .from('group_join_requests')
+          .select(GROUP_JOIN_REQUEST_COLUMNS)
+          .order('requested_at', { ascending: false })
+          .limit(1000),
+      ]);
 
       if (!hostelsRes.error && Array.isArray(hostelsRes.data)) {
         nextCache.hostels = hostelsRes.data;
@@ -1518,9 +1710,36 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         nextCache.inventory_items = fallbackInv.inventory_items;
         backendState.inventorySchemaReady = false;
       }
+      if (
+        !grpRes.error &&
+        !memRes.error &&
+        !jrRes.error &&
+        Array.isArray(grpRes.data) &&
+        Array.isArray(memRes.data) &&
+        Array.isArray(jrRes.data)
+      ) {
+        nextCache.stay_groups = grpRes.data;
+        nextCache.group_memberships = memRes.data;
+        nextCache.group_join_requests = jrRes.data;
+        groupSchemaReady = true;
+        backendState.groupSchemaReady = true;
+      } else if (
+        isMissingRelationError(grpRes.error, 'stay_groups') ||
+        isMissingRelationError(memRes.error, 'group_memberships') ||
+        isMissingRelationError(jrRes.error, 'group_join_requests')
+      ) {
+        nextCache.stay_groups = [];
+        nextCache.group_memberships = [];
+        nextCache.group_join_requests = [];
+        groupSchemaReady = false;
+        backendState.groupSchemaReady = false;
+      }
     } else {
       // Non-admin recipient (student / guide)
       nextCache.users = linkedUser ? [linkedUser] : [];
+      nextCache.stay_groups = [];
+      nextCache.group_memberships = [];
+      nextCache.group_join_requests = [];
       nextCache.deletion_requests = [];
       nextCache.inventory_categories = [];
       nextCache.inventory_items = [];
@@ -1541,9 +1760,34 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false }
         if (assignedHostel) {
           nextCache.hostels = mergeHostelRows(nextCache.hostels, [assignedHostel]);
         }
+        nextCache.myGroupState = prefetchedGroupState || { ...EMPTY_GROUP_STATE };
+        if (prefetchedGroupState) {
+          groupSchemaReady = true;
+          backendState.groupSchemaReady = true;
+        } else if (linkedUser && groupSchemaReady) {
+          const gsRes = await supabase.rpc('get_my_group_state');
+          if (!gsRes.error && gsRes.data) {
+            nextCache.myGroupState = gsRes.data;
+          } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
+            groupSchemaReady = false;
+            backendState.groupSchemaReady = false;
+          }
+        }
         nextCache.availability_overrides = prefetchedOverrides || [];
         nextCache.daily_dispatches = prefetchedDispatches || [];
       } else {
+        if (linkedUser && groupSchemaReady) {
+          const gsRes = await supabase.rpc('get_my_group_state');
+          if (!gsRes.error && gsRes.data) {
+            nextCache.myGroupState = gsRes.data;
+          } else if (gsRes.error && isMissingFunctionError(gsRes.error, 'get_my_group_state')) {
+            groupSchemaReady = false;
+            backendState.groupSchemaReady = false;
+            nextCache.myGroupState = { ...EMPTY_GROUP_STATE };
+          }
+        } else {
+          nextCache.myGroupState = { ...EMPTY_GROUP_STATE };
+        }
         if (
           linkedUser?.hostel_id &&
           (linkedUser.status === 'pending' ||
@@ -2000,10 +2244,15 @@ export async function updateSettings(partial) {
 // HOSTELS
 // ============================================================================
 
-export function getHostels({ status } = {}) {
+export function getHostels({ status, scope, includeGroupPrivate = false } = {}) {
   const { hostels } = getActiveDb();
-  if (status) return hostels.filter((h) => h.status === status);
-  return hostels;
+  return hostels.filter((h) => {
+    if (status && h.status !== status) return false;
+    const hScope = h.location_scope || 'directory';
+    if (scope && hScope !== scope) return false;
+    if (!scope && !includeGroupPrivate && hScope === 'group_private') return false;
+    return true;
+  });
 }
 
 export function getHostelById(id) {
@@ -2023,6 +2272,7 @@ export async function createHostel({
   status = 'approved',
   submitted_by_user_id = null,
   notes = '',
+  location_scope = 'directory',
 }) {
   const payload = {
     name: String(name || '').trim(),
@@ -2036,13 +2286,14 @@ export async function createHostel({
     status,
     submitted_by_user_id,
     notes: String(notes || '').trim(),
+    ...(hostelReviewSchemaReady ? { location_scope } : {}),
   };
 
   if (isUsingLiveSupabase()) {
     const { data, error } = await supabase
       .from('hostels')
       .insert(payload)
-      .select(ADMIN_HOSTEL_COLUMNS)
+      .select(getActiveAdminHostelColumns())
       .single();
     if (error) throw error;
     remoteCache = { ...remoteCache, hostels: [...remoteCache.hostels, data] };
@@ -2055,6 +2306,11 @@ export async function createHostel({
   const newHostel = {
     id: generateId('hostel'),
     ...payload,
+    location_scope,
+    location_confirmed_by_user: false,
+    location_reviewed_at: null,
+    location_reviewed_by: null,
+    rejection_reason: '',
     created_at: new Date().toISOString(),
   };
   writeLocalDb({ ...db, hostels: [...db.hostels, newHostel] });
@@ -2073,7 +2329,7 @@ export async function updateHostel(id, updates) {
       .from('hostels')
       .update(cleaned)
       .eq('id', id)
-      .select(ADMIN_HOSTEL_COLUMNS)
+      .select(getActiveAdminHostelColumns())
       .single();
     if (error) throw error;
     remoteCache = {
@@ -2112,6 +2368,16 @@ export async function deleteHostel(id) {
   }
 
   const db = readLocalDb();
+  if ((db.stay_groups || []).some((g) => g.location_hostel_id === id)) {
+    throw new Error(
+      'Cannot delete a delivery location owned by a Group Stay. Suspend the group instead.'
+    );
+  }
+  if ((db.daily_dispatches || []).some((d) => d.hostel_id === id)) {
+    throw new Error(
+      'Cannot delete a delivery location with historical dispatches. Preserve it for audit history.'
+    );
+  }
   const deletedHostel = db.hostels.find((h) => h.id === id);
   const fallbackParent = deletedHostel?.parent_hostel_id || null;
   writeLocalDb({
@@ -2124,17 +2390,84 @@ export async function deleteHostel(id) {
   });
 }
 
+export async function markLocationReviewed(hostelId, adminEmail = '') {
+  if (!hostelId) {
+    throw new Error('Location ID is required.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_mark_location_reviewed', {
+      p_hostel_id: hostelId,
+    });
+    if (error) {
+      if (isMissingFunctionError(error, 'admin_mark_location_reviewed')) {
+        throw new Error(
+          'Location review backend function is not deployed yet. Apply supabase/migrations/202612190004_group_stay_and_location_review.sql.'
+        );
+      }
+      throw error;
+    }
+    const updated = data || null;
+    if (updated?.id) {
+      remoteCache = {
+        ...remoteCache,
+        hostels: remoteCache.hostels.map((h) => (h.id === hostelId ? { ...h, ...updated } : h)),
+      };
+      emitDataChange();
+    }
+    return updated;
+  }
+
+  const db = readLocalDb();
+  const target = db.hostels.find((h) => h.id === hostelId);
+  if (!target) {
+    throw new Error('Delivery location not found.');
+  }
+  if (target.status !== 'pending') {
+    throw new Error('Only pending delivery locations can be marked as reviewed.');
+  }
+  const pinCheck = validateExactLocationPin({
+    coords: { lat: target.lat, lng: target.lng },
+    pinConfirmed: true,
+  });
+  if (!pinCheck.ok) {
+    throw new Error('Cannot mark location reviewed: coordinates are missing or invalid.');
+  }
+  const reviewer = String(adminEmail || db.app_settings?.authorized_admin_emails?.[0] || 'admin')
+    .trim()
+    .toLowerCase();
+  const nowIso = new Date().toISOString();
+  let updatedHostel = null;
+  const nextHostels = db.hostels.map((h) => {
+    if (h.id !== hostelId) return h;
+    updatedHostel = {
+      ...h,
+      location_reviewed_at: nowIso,
+      location_reviewed_by: reviewer,
+      updated_at: nowIso,
+    };
+    return updatedHostel;
+  });
+  writeLocalDb({ ...db, hostels: nextHostels });
+  return updatedHostel;
+}
+
 export async function approveHostel(hostelId) {
   if (isUsingLiveSupabase()) {
     const { data, error } = await supabase.rpc('admin_approve_hostel', {
       p_hostel_id: hostelId,
     });
     if (error) throw error;
-    const updatedHostel = data?.hostel || null;
+    // Handle both wrapped { hostel, approvedUsersCount } and legacy bare hostel row
+    const updatedHostel = data?.hostel || (data?.id ? data : null);
+    const approvedUsersCount =
+      typeof data?.approvedUsersCount === 'number'
+        ? data.approvedUsersCount
+        : remoteCache.users.filter((u) => u.hostel_id === hostelId && u.status === 'pending').length;
     remoteCache = {
       ...remoteCache,
       hostels: remoteCache.hostels.map((h) =>
-        h.id === hostelId ? updatedHostel || { ...h, status: 'approved' } : h
+        h.id === hostelId ? updatedHostel || { ...h, status: 'approved', rejection_reason: '' } : h
       ),
       users: remoteCache.users.map((u) =>
         u.hostel_id === hostelId && u.status === 'pending' ? { ...u, status: 'approved' } : u
@@ -2142,16 +2475,58 @@ export async function approveHostel(hostelId) {
     };
     invalidatePublicHostelsCache();
     emitDataChange();
-    return data;
+    return { hostel: updatedHostel, approvedUsersCount };
   }
 
   const db = readLocalDb();
+  const target = db.hostels.find((h) => h.id === hostelId);
+  if (!target) {
+    throw new Error('Delivery location not found.');
+  }
+  if (isGroupPrivateLocation(target)) {
+    throw new Error('Use Group Approvals to approve a Group Stay delivery location.');
+  }
+  if (target.status !== 'pending') {
+    throw new Error('This location is no longer pending approval.');
+  }
+  const pinCheck = validateExactLocationPin({
+    coords: { lat: target.lat, lng: target.lng },
+    pinConfirmed: true,
+  });
+  if (!pinCheck.ok) {
+    throw new Error('Cannot approve: coordinates are missing or invalid.');
+  }
+  if (!isLocationReviewed(target)) {
+    throw new Error(
+      'Please review the exact map pin and click Mark Location Reviewed before approving.'
+    );
+  }
+  if (target.parent_hostel_id) {
+    const parent = db.hostels.find(
+      (h) =>
+        h.id === target.parent_hostel_id &&
+        h.status === 'approved' &&
+        (h.location_scope || 'directory') === 'directory' &&
+        !h.parent_hostel_id
+    );
+    if (!parent) {
+      throw new Error(
+        'The referenced parent hostel is no longer approved or available. Please reject or reassign before approving.'
+      );
+    }
+  }
+
   let approvedHostel = null;
   let approvedUsersCount = 0;
 
   const nextHostels = db.hostels.map((h) => {
     if (h.id !== hostelId) return h;
-    approvedHostel = { ...h, status: 'approved' };
+    approvedHostel = {
+      ...h,
+      status: 'approved',
+      rejection_reason: '',
+      updated_at: new Date().toISOString(),
+    };
     return approvedHostel;
   });
   const nextUsers = db.users.map((u) => {
@@ -2165,17 +2540,28 @@ export async function approveHostel(hostelId) {
   return { hostel: approvedHostel, approvedUsersCount };
 }
 
-export async function rejectHostel(hostelId) {
+export async function rejectHostel(hostelId, reason = '') {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
   if (isUsingLiveSupabase()) {
-    const { data, error } = await supabase.rpc('admin_reject_hostel', {
+    let { data, error } = await supabase.rpc('admin_reject_hostel', {
       p_hostel_id: hostelId,
+      p_reason: cleanReason,
     });
+    if (error && isMissingFunctionError(error, 'admin_reject_hostel')) {
+      const legacy = await supabase.rpc('admin_reject_hostel', {
+        p_hostel_id: hostelId,
+      });
+      data = legacy.data;
+      error = legacy.error;
+    }
     if (error) throw error;
-    const updatedHostel = data?.hostel || null;
+    const updatedHostel = data?.hostel || (data?.id ? data : null);
     remoteCache = {
       ...remoteCache,
       hostels: remoteCache.hostels.map((h) =>
-        h.id === hostelId ? updatedHostel || { ...h, status: 'rejected' } : h
+        h.id === hostelId
+          ? updatedHostel || { ...h, status: 'rejected', rejection_reason: cleanReason }
+          : h
       ),
       users: remoteCache.users.map((u) =>
         u.hostel_id === hostelId && u.status === 'pending' ? { ...u, status: 'rejected' } : u
@@ -2183,14 +2569,29 @@ export async function rejectHostel(hostelId) {
     };
     invalidatePublicHostelsCache();
     emitDataChange();
-    return data;
+    return { hostel: updatedHostel };
   }
 
   const db = readLocalDb();
+  const target = db.hostels.find((h) => h.id === hostelId);
+  if (!target) {
+    throw new Error('Delivery location not found.');
+  }
+  if (isGroupPrivateLocation(target)) {
+    throw new Error('Use Group Approvals to reject a Group Stay delivery location.');
+  }
+  if (target.status !== 'pending') {
+    throw new Error('This location is no longer pending approval.');
+  }
   let rejectedHostel = null;
   const nextHostels = db.hostels.map((h) => {
     if (h.id !== hostelId) return h;
-    rejectedHostel = { ...h, status: 'rejected' };
+    rejectedHostel = {
+      ...h,
+      status: 'rejected',
+      rejection_reason: cleanReason,
+      updated_at: new Date().toISOString(),
+    };
     return rejectedHostel;
   });
   const nextUsers = db.users.map((u) =>
@@ -2488,26 +2889,37 @@ export async function registerRecipient({
   const cleanAcademicLevel = String(academic_level || '').trim();
   const cleanProfession = String(profession || '').trim();
 
+  let validatedNewHostel = null;
+  if (newHostel) {
+    const pinCheck = validateExactLocationPin({
+      coords: { lat: newHostel.lat, lng: newHostel.lng },
+      pinConfirmed: newHostel.location_confirmed === true,
+    });
+    if (!pinCheck.ok) {
+      throw new Error(pinCheck.error);
+    }
+    validatedNewHostel = {
+      name: String(newHostel.name || '').trim(),
+      address: String(newHostel.address || '').trim(),
+      landmark: String(newHostel.landmark || '').trim(),
+      pickup_phone: String(newHostel.pickup_phone || '').trim(),
+      pickup_phone_2: String(newHostel.pickup_phone_2 || '').trim(),
+      parent_hostel_id: newHostel.parent_hostel_id || null,
+      notes: String(newHostel.notes || '').trim(),
+      lat: pinCheck.coords.lat,
+      lng: pinCheck.coords.lng,
+      location_confirmed: true,
+    };
+  }
+
   if (isUsingLiveSupabase()) {
     const baseRpcArgs = {
       p_full_name: String(full_name || '').trim(),
       p_phone: String(phone || '').trim(),
       p_role: 'student',
       p_people_count: 1,
-      p_hostel_id: newHostel ? null : hostel_id || null,
-      p_new_hostel: newHostel
-        ? {
-            name: String(newHostel.name || '').trim(),
-            address: String(newHostel.address || '').trim(),
-            landmark: String(newHostel.landmark || '').trim(),
-            pickup_phone: String(newHostel.pickup_phone || '').trim(),
-            pickup_phone_2: String(newHostel.pickup_phone_2 || '').trim(),
-            parent_hostel_id: newHostel.parent_hostel_id || null,
-            notes: String(newHostel.notes || '').trim(),
-            lat: Number(newHostel.lat),
-            lng: Number(newHostel.lng),
-          }
-        : null,
+      p_hostel_id: validatedNewHostel ? null : hostel_id || null,
+      p_new_hostel: validatedNewHostel,
     };
 
     const legacyStudentRpcArgs = {
@@ -2560,17 +2972,18 @@ export async function registerRecipient({
 
     if (error) throw error;
     let nextHostels = remoteCache.hostels;
-    if (newHostel && data?.hostel_id) {
-      const hRes = await supabase
-        .from('hostels')
-        .select(PUBLIC_HOSTEL_COLUMNS)
-        .eq('id', data.hostel_id)
-        .maybeSingle();
-      if (!hRes.error && hRes.data) {
-        const exists = nextHostels.some((h) => h.id === hRes.data.id);
-        nextHostels = exists
-          ? nextHostels.map((h) => (h.id === hRes.data.id ? hRes.data : h))
-          : [...nextHostels, hRes.data];
+    if (validatedNewHostel && data?.hostel_id) {
+      let hRes = await supabase.rpc('get_my_assigned_hostel');
+      if (hRes.error && isMissingFunctionError(hRes.error, 'get_my_assigned_hostel')) {
+        hRes = await supabase
+          .from('hostels')
+          .select(PUBLIC_HOSTEL_COLUMNS)
+          .eq('id', data.hostel_id)
+          .maybeSingle();
+      }
+      const row = Array.isArray(hRes.data) ? hRes.data[0] : hRes.data;
+      if (!hRes.error && row?.id) {
+        nextHostels = mergeHostelRows(nextHostels, [row]);
       }
     }
     const normalizedRegistered = normalizeUserRecord(data);
@@ -2603,29 +3016,81 @@ export async function registerRecipient({
   const existingUser = db.users.find(
     (u) => String(u?.email || '').trim().toLowerCase() === normalizedEmail
   );
+  if (existingUser) {
+    if (
+      (db.group_memberships || []).some(
+        (m) => m.user_id === existingUser.id && m.status === 'active'
+      )
+    ) {
+      throw new Error(
+        'You are an active Group Stay member. Contact Markaz Admin for any location reassignment.'
+      );
+    }
+    if (
+      (db.stay_groups || []).some(
+        (g) => g.created_by_user_id === existingUser.id && g.status === 'pending'
+      )
+    ) {
+      throw new Error('You already have a pending Group Stay request awaiting admin review.');
+    }
+    if (
+      (db.group_join_requests || []).some(
+        (jr) => jr.user_id === existingUser.id && jr.status === 'pending'
+      )
+    ) {
+      throw new Error('You already have a pending Group join request awaiting admin review.');
+    }
+  }
   const userId = existingUser ? existingUser.id : generateId('user');
 
   let finalHostelId = hostel_id || null;
   const nextHostels = [...db.hostels];
 
-  if (newHostel) {
+  if (validatedNewHostel) {
+    if (validatedNewHostel.parent_hostel_id) {
+      const parent = db.hostels.find(
+        (h) =>
+          h.id === validatedNewHostel.parent_hostel_id &&
+          h.status === 'approved' &&
+          (h.location_scope || 'directory') === 'directory' &&
+          !h.parent_hostel_id
+      );
+      if (!parent) {
+        throw new Error('Selected parent hostel does not exist or is not an approved main hostel');
+      }
+    }
     const createdHostel = {
       id: generateId('hostel'),
-      name: String(newHostel.name || '').trim(),
-      address: String(newHostel.address || '').trim(),
-      landmark: String(newHostel.landmark || '').trim(),
-      pickup_phone: String(newHostel.pickup_phone || '').trim(),
-      pickup_phone_2: String(newHostel.pickup_phone_2 || '').trim(),
-      parent_hostel_id: newHostel.parent_hostel_id || null,
-      lat: Number(newHostel.lat),
-      lng: Number(newHostel.lng),
+      name: validatedNewHostel.name,
+      address: validatedNewHostel.address,
+      landmark: validatedNewHostel.landmark,
+      pickup_phone: validatedNewHostel.pickup_phone,
+      pickup_phone_2: validatedNewHostel.pickup_phone_2,
+      parent_hostel_id: validatedNewHostel.parent_hostel_id,
+      lat: validatedNewHostel.lat,
+      lng: validatedNewHostel.lng,
       status: 'pending',
       submitted_by_user_id: userId,
-      notes: String(newHostel.notes || '').trim(),
+      notes: validatedNewHostel.notes,
+      location_scope: 'directory',
+      location_confirmed_by_user: true,
+      location_reviewed_at: null,
+      location_reviewed_by: null,
+      rejection_reason: '',
       created_at: new Date().toISOString(),
     };
     nextHostels.push(createdHostel);
     finalHostelId = createdHostel.id;
+  } else {
+    const selected = db.hostels.find(
+      (h) =>
+        h.id === finalHostelId &&
+        (h.location_scope || 'directory') === 'directory' &&
+        (h.status === 'approved' || (h.id === existingUser?.hostel_id && h.status === 'pending'))
+    );
+    if (!selected) {
+      throw new Error('Selected hostel is not available');
+    }
   }
 
   const userPayload = {
@@ -2754,6 +3219,29 @@ export async function approveUser(userId) {
   const db = readLocalDb();
   const targetUser = db.users.find((u) => u.id === userId);
   if (!targetUser) return null;
+  const targetHostel = targetUser.hostel_id
+    ? db.hostels.find((h) => h.id === targetUser.hostel_id)
+    : null;
+  if (!targetHostel || targetHostel.status === 'rejected') {
+    throw new Error('Cannot approve a user assigned to a missing or rejected location.');
+  }
+  if (isGroupPrivateLocation(targetHostel)) {
+    throw new Error('Approve group members through the Group Approvals or Join Requests queue.');
+  }
+  if (targetHostel.status === 'pending' && !isLocationReviewed(targetHostel)) {
+    throw new Error(
+      'Review and mark the new location as reviewed in Pending New Places before approving.'
+    );
+  }
+  if (targetHostel.status === 'pending') {
+    const pinCheck = validateExactLocationPin({
+      coords: { lat: targetHostel.lat, lng: targetHostel.lng },
+      pinConfirmed: true,
+    });
+    if (!pinCheck.ok) {
+      throw new Error('Cannot approve: location coordinates are missing or invalid.');
+    }
+  }
 
   let approvedUser = null;
   const nextUsers = db.users.map((u) => {
@@ -2762,7 +3250,9 @@ export async function approveUser(userId) {
     return approvedUser;
   });
   const nextHostels = db.hostels.map((h) =>
-    h.id === targetUser.hostel_id && h.status === 'pending' ? { ...h, status: 'approved' } : h
+    h.id === targetUser.hostel_id && h.status === 'pending'
+      ? { ...h, status: 'approved', rejection_reason: '' }
+      : h
   );
   writeLocalDb({ ...db, users: nextUsers, hostels: nextHostels });
   return approvedUser;
@@ -2816,33 +3306,39 @@ export async function bulkApproveUsers(userIds) {
       }
     }
     const idSet = new Set(approvedIds);
-    const hostelIdsToApprove = new Set();
+    const eligibleHostelIds = new Set(
+      remoteCache.hostels
+        .filter((h) => h.status === 'approved' && (h.location_scope || 'directory') === 'directory')
+        .map((h) => h.id)
+    );
     const nextUsers = remoteCache.users.map((u) => {
       if (!idSet.has(u.id)) return u;
-      if (u.hostel_id) hostelIdsToApprove.add(u.hostel_id);
+      if (u.status === 'approved' || !u.hostel_id || !eligibleHostelIds.has(u.hostel_id)) return u;
       return { ...u, status: 'approved' };
     });
-    const nextHostels = remoteCache.hostels.map((h) =>
-      hostelIdsToApprove.has(h.id) && h.status === 'pending' ? { ...h, status: 'approved' } : h
-    );
-    remoteCache = { ...remoteCache, users: nextUsers, hostels: nextHostels };
+    remoteCache = { ...remoteCache, users: nextUsers };
     emitDataChange();
     return typeof data === 'number' ? data : approvedIds.length;
   }
 
   const db = readLocalDb();
   const idSet = new Set(uniqueIds);
-  const hostelIdsToApprove = new Set();
+  const eligibleHostelIds = new Set(
+    db.hostels
+      .filter((h) => h.status === 'approved' && (h.location_scope || 'directory') === 'directory')
+      .map((h) => h.id)
+  );
+  let approvedCount = 0;
   const nextUsers = db.users.map((u) => {
     if (!idSet.has(u.id)) return u;
-    if (u.hostel_id) hostelIdsToApprove.add(u.hostel_id);
+    if (u.status === 'approved' || !u.hostel_id || !eligibleHostelIds.has(u.hostel_id)) {
+      return u;
+    }
+    approvedCount += 1;
     return { ...u, status: 'approved' };
   });
-  const nextHostels = db.hostels.map((h) =>
-    hostelIdsToApprove.has(h.id) && h.status === 'pending' ? { ...h, status: 'approved' } : h
-  );
-  writeLocalDb({ ...db, users: nextUsers, hostels: nextHostels });
-  return uniqueIds.length;
+  writeLocalDb({ ...db, users: nextUsers });
+  return approvedCount;
 }
 
 export async function rejectUser(userId) {
@@ -2944,6 +3440,11 @@ export async function deleteUserAndData(userId) {
     hostels: db.hostels.map((h) =>
       h.submitted_by_user_id === userId ? { ...h, submitted_by_user_id: null } : h
     ),
+    stay_groups: (db.stay_groups || []).map((g) =>
+      g.created_by_user_id === userId ? { ...g, created_by_user_id: null } : g
+    ),
+    group_memberships: (db.group_memberships || []).filter((m) => m.user_id !== userId),
+    group_join_requests: (db.group_join_requests || []).filter((jr) => jr.user_id !== userId),
     deletion_requests: (db.deletion_requests || []).map((r) =>
       targetEmail && r.email?.toLowerCase() === targetEmail && r.status === 'pending'
         ? {
@@ -3517,17 +4018,44 @@ export function getDispatchForHostelDay(ramadanDay, hostelId, now = new Date()) 
 export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
   const db = getActiveDb();
   const dayNum = Number(ramadanDay);
-  const { hostels, users, availability_overrides, daily_dispatches, app_settings } = db;
+  const {
+    hostels,
+    users,
+    availability_overrides,
+    daily_dispatches,
+    app_settings,
+    stay_groups = [],
+    group_join_requests = [],
+  } = db;
   const bufferPct = Number(app_settings.buffer_percentage) || 0;
   const currentDay = Number(app_settings.current_ramadan_day) || 14;
   const dispatchResetTime = app_settings.dispatch_reset_time || '06:00';
 
+  const groupByLocationId = new Map(stay_groups.map((g) => [g.location_hostel_id, g]));
   const approvedHostels = hostels.filter((h) => h.status === 'approved');
-  const mainApprovedHostels = approvedHostels.filter((h) => !h.parent_hostel_id);
-  const subApprovedHostels = approvedHostels.filter((h) => Boolean(h.parent_hostel_id));
+  const activeApprovedHostels = approvedHostels.filter((h) => {
+    const grp = groupByLocationId.get(h.id);
+    return !grp || grp.status === 'approved';
+  });
+  const suspendedGroupHostels = approvedHostels.filter((h) => {
+    const grp = groupByLocationId.get(h.id);
+    return Boolean(grp && grp.status === 'suspended');
+  });
+  const mainApprovedHostels = activeApprovedHostels.filter((h) => !h.parent_hostel_id);
+  const subApprovedHostels = activeApprovedHostels.filter((h) => Boolean(h.parent_hostel_id));
   const hostelMap = new Map(hostels.map((h) => [h.id, h]));
-  const pendingHostels = hostels.filter((h) => h.status === 'pending');
-  const pendingUsers = users.filter((u) => u.status === 'pending' && Boolean(u.hostel_id));
+  // Exclude group_private pending locations (shown in Pending Groups)
+  const pendingHostels = hostels.filter(
+    (h) => h.status === 'pending' && (h.location_scope || 'directory') === 'directory'
+  );
+  // Exclude pending users tied to pending/group locations to avoid duplicate queue cards
+  const pendingUsers = users.filter((u) => {
+    if (u.status !== 'pending' || !u.hostel_id) return false;
+    const h = hostelMap.get(u.hostel_id);
+    return Boolean(h && h.status === 'approved' && (h.location_scope || 'directory') === 'directory');
+  });
+  const pendingGroupsCount = stay_groups.filter((g) => g.status === 'pending').length;
+  const pendingJoinRequestsCount = group_join_requests.filter((jr) => jr.status === 'pending').length;
   const pendingDeletionRequestsCount = (db.deletion_requests || []).filter(
     (r) => r.status === 'pending'
   ).length;
@@ -3574,6 +4102,7 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     const parentHostel = hostel.parent_hostel_id
       ? hostelMap.get(hostel.parent_hostel_id) || null
       : null;
+    const stayGroup = groupByLocationId.get(hostel.id) || null;
     const hostelUsers = users.filter((u) => u.status === 'approved' && u.hostel_id === hostel.id);
 
     let approvedResidents = 0;
@@ -3626,6 +4155,8 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     return {
       hostel,
       parentHostel,
+      stayGroup,
+      isGroupLocation: Boolean(stayGroup || isGroupPrivateLocation(hostel)),
       approvedResidents,
       activeCount,
       skippedCount,
@@ -3643,15 +4174,22 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date()) {
     totalPackagesToCook,
     activeHostelsCount: mainApprovedHostels.length,
     activeSubLocationsCount: subApprovedHostels.length,
-    activeLocationsCount: approvedHostels.length,
+    activeLocationsCount: activeApprovedHostels.length,
+    suspendedGroupLocationsCount: suspendedGroupHostels.length,
     readyHostelsCount,
     completedHostelsCount,
     renewedHostelsCount,
     pendingUsersCount: pendingUsers.length,
     pendingHostelsCount: pendingHostels.length,
+    pendingGroupsCount,
+    pendingJoinRequestsCount,
     pendingDeletionRequestsCount,
     totalPendingApprovals:
-      pendingUsers.length + pendingHostels.length + pendingDeletionRequestsCount,
+      pendingUsers.length +
+      pendingHostels.length +
+      pendingGroupsCount +
+      pendingJoinRequestsCount +
+      pendingDeletionRequestsCount,
     rows,
   };
 }
@@ -3725,6 +4263,14 @@ export async function setHostelDispatchStatus(ramadanDay, hostelId, status) {
   }
 
   const localDb = readLocalDb();
+  const targetHostel = localDb.hostels.find((h) => h.id === hostelId);
+  if (!targetHostel || targetHostel.status !== 'approved') {
+    throw new Error('Cannot dispatch an unapproved or missing delivery location.');
+  }
+  const linkedGroup = (localDb.stay_groups || []).find((g) => g.location_hostel_id === hostelId);
+  if (linkedGroup && linkedGroup.status !== 'approved' && status !== 'preparing') {
+    throw new Error('Cannot dispatch meals for a suspended or unapproved group location.');
+  }
   const idx = localDb.daily_dispatches.findIndex(
     (d) => Number(d.ramadan_day) === dayNum && d.hostel_id === hostelId
   );
@@ -3849,7 +4395,13 @@ export function getReadyDispatchesForRider(now = new Date()) {
   const startTime = db.app_settings.delivery_start_time || '03:30';
   const resetTime = db.app_settings.dispatch_reset_time || '06:00';
   const lastRenewalMs = getLastDispatchRenewalMs(resetTime, now);
-  const approvedHostels = db.hostels.filter((h) => h.status === 'approved');
+  const groupByLocationId = new Map((db.stay_groups || []).map((g) => [g.location_hostel_id, g]));
+  const approvedHostels = db.hostels.filter((h) => {
+    if (h.status !== 'approved') return false;
+    const grp = groupByLocationId.get(h.id);
+    return !grp || grp.status === 'approved';
+  });
+  const allHostelMap = new Map(db.hostels.map((h) => [h.id, h]));
   const hostelMap = new Map(approvedHostels.map((h) => [h.id, h]));
 
   const readyItems = [];
@@ -3882,8 +4434,9 @@ export function getReadyDispatchesForRider(now = new Date()) {
           pickup_phone_2: hostel.pickup_phone_2 || '',
           parent_hostel_id: hostel.parent_hostel_id || null,
           parent_hostel_name: hostel.parent_hostel_id
-            ? hostelMap.get(hostel.parent_hostel_id)?.name || null
+            ? allHostelMap.get(hostel.parent_hostel_id)?.name || null
             : null,
+          location_scope: hostel.location_scope || 'directory',
           lat: hostel.lat,
           lng: hostel.lng,
           notes: hostel.notes,
@@ -4310,4 +4863,958 @@ export async function deleteInventoryItem(id) {
     ...db,
     inventory_items: (db.inventory_items || []).filter((i) => i.id !== id),
   });
+}
+
+// ============================================================================
+// GROUP STAY MANAGEMENT (Create, Lookup, Join, Approvals, Admin Lifecycle)
+// ============================================================================
+
+export function isGroupSchemaReady() {
+  return !isUsingLiveSupabase() || Boolean(backendState.groupSchemaReady);
+}
+
+function extractPlaceTypeFromHostel(hostel) {
+  const raw = String(hostel?.notes || '').trim();
+  const match = raw.match(/^\s*\[type:([^\]]{1,40})\]/i);
+  if (match && match[1].trim()) return match[1].trim();
+  return hostel?.parent_hostel_id ? 'Beside' : 'Hostel';
+}
+
+function buildLocalGroupStateForUser(db, userId) {
+  if (!userId) return { ...EMPTY_GROUP_STATE };
+  const groups = db.stay_groups || [];
+  const memberships = db.group_memberships || [];
+  const joinRequests = db.group_join_requests || [];
+  const hostels = db.hostels || [];
+  const users = db.users || [];
+
+  const activeMem = memberships.find((m) => m.user_id === userId && m.status === 'active') || null;
+  let targetGroup = activeMem
+    ? groups.find((g) => g.id === activeMem.group_id) || null
+    : groups
+        .filter((g) => g.created_by_user_id === userId)
+        .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))[0] || null;
+
+  let groupPayload = null;
+  if (targetGroup) {
+    const hostel = hostels.find((h) => h.id === targetGroup.location_hostel_id) || null;
+    const parentHostel = hostel?.parent_hostel_id
+      ? hostels.find((h) => h.id === hostel.parent_hostel_id) || null
+      : null;
+    const activeMembers = memberships.filter(
+      (m) => m.group_id === targetGroup.id && m.status === 'active'
+    );
+    const leaderMem = activeMembers.find((m) => m.role === 'leader') || null;
+    const leaderUser = leaderMem ? users.find((u) => u.id === leaderMem.user_id) || null : null;
+    const canSeeCode = targetGroup.status === 'approved' || targetGroup.status === 'suspended';
+    groupPayload = {
+      id: targetGroup.id,
+      group_name: targetGroup.group_name,
+      group_code: canSeeCode ? targetGroup.group_code : null,
+      status: targetGroup.status,
+      created_at: targetGroup.created_at,
+      approved_at: targetGroup.approved_at || null,
+      suspended_at: targetGroup.suspended_at || null,
+      rejection_reason: targetGroup.status === 'rejected' ? targetGroup.rejection_reason || '' : '',
+      is_creator: targetGroup.created_by_user_id === userId,
+      leader_name: activeMem && leaderUser ? leaderUser.full_name : null,
+      member_count: canSeeCode ? activeMembers.length : 0,
+      location: hostel
+        ? {
+            id: hostel.id,
+            name: hostel.name,
+            address: hostel.address,
+            landmark: hostel.landmark,
+            parent_hostel_id: hostel.parent_hostel_id || null,
+            parent_hostel_name: parentHostel?.name || null,
+            lat: hostel.lat,
+            lng: hostel.lng,
+            status: hostel.status,
+            location_scope: hostel.location_scope || 'group_private',
+            place_type: extractPlaceTypeFromHostel(hostel),
+            pickup_phone:
+              activeMem || targetGroup.created_by_user_id === userId
+                ? hostel.pickup_phone || ''
+                : '',
+            pickup_phone_2:
+              activeMem || targetGroup.created_by_user_id === userId
+                ? hostel.pickup_phone_2 || ''
+                : '',
+            notes: hostel.status === 'approved' && activeMem ? hostel.notes || '' : '',
+          }
+        : null,
+    };
+  }
+
+  const latestJr =
+    [...joinRequests]
+      .filter((jr) => jr.user_id === userId)
+      .sort((a, b) => {
+        if ((a.status === 'pending') !== (b.status === 'pending')) {
+          return a.status === 'pending' ? -1 : 1;
+        }
+        return Date.parse(b.requested_at || 0) - Date.parse(a.requested_at || 0);
+      })[0] || null;
+
+  let joinReqPayload = null;
+  if (latestJr) {
+    const g = groups.find((item) => item.id === latestJr.group_id) || null;
+    const h = g ? hostels.find((item) => item.id === g.location_hostel_id) || null : null;
+    joinReqPayload = {
+      id: latestJr.id,
+      group_id: latestJr.group_id,
+      group_name: g?.group_name || '',
+      group_code: g && (g.status === 'approved' || g.status === 'suspended') ? g.group_code : null,
+      group_status: g?.status || '',
+      building_name: h?.name || '',
+      place_type: extractPlaceTypeFromHostel(h),
+      address_summary: h?.address || '',
+      landmark: h?.landmark || '',
+      status: latestJr.status,
+      requested_at: latestJr.requested_at,
+      reviewed_at: latestJr.reviewed_at || null,
+      rejection_reason: latestJr.rejection_reason || '',
+    };
+  }
+
+  const pastMem = !activeMem
+    ? [...memberships]
+        .filter((m) => m.user_id === userId && (m.status === 'removed' || m.status === 'left'))
+        .sort(
+          (a, b) =>
+            Date.parse(b.left_at || b.created_at || 0) - Date.parse(a.left_at || a.created_at || 0)
+        )[0] || null
+    : null;
+
+  return {
+    active_membership: activeMem
+      ? {
+          id: activeMem.id,
+          group_id: activeMem.group_id,
+          role: activeMem.role,
+          status: activeMem.status,
+          joined_at: activeMem.joined_at,
+        }
+      : null,
+    group: groupPayload,
+    latest_join_request: joinReqPayload,
+    past_membership: pastMem
+      ? {
+          id: pastMem.id,
+          group_id: pastMem.group_id,
+          group_name: groups.find((g) => g.id === pastMem.group_id)?.group_name || '',
+          role: pastMem.role,
+          status: pastMem.status,
+          left_at: pastMem.left_at || null,
+        }
+      : null,
+  };
+}
+
+export function getMyGroupState(userEmail = '') {
+  if (isUsingLiveSupabase()) {
+    return remoteCache.myGroupState || { ...EMPTY_GROUP_STATE };
+  }
+  const db = readLocalDb();
+  const normalized = String(userEmail || '').trim().toLowerCase();
+  const user = normalized
+    ? db.users.find((u) => String(u.email || '').trim().toLowerCase() === normalized) || null
+    : null;
+  return buildLocalGroupStateForUser(db, user?.id || null);
+}
+
+export async function refreshMyGroupState() {
+  if (!isUsingLiveSupabase()) {
+    emitDataChange();
+    return getMyGroupState();
+  }
+  const { data, error } = await supabase.rpc('get_my_group_state');
+  if (error) {
+    if (isMissingFunctionError(error, 'get_my_group_state')) {
+      groupSchemaReady = false;
+      backendState.groupSchemaReady = false;
+      return { ...EMPTY_GROUP_STATE };
+    }
+    throw error;
+  }
+  remoteCache = {
+    ...remoteCache,
+    myGroupState: data || { ...EMPTY_GROUP_STATE },
+  };
+  saveRecipientBundleSnapshot(remoteCache.currentAuthUserId, remoteCache);
+  emitDataChange();
+  return remoteCache.myGroupState;
+}
+
+export function getStayGroups({ status } = {}) {
+  const groups = getActiveDb().stay_groups || [];
+  return status ? groups.filter((g) => g.status === status) : [...groups];
+}
+
+export function getGroupMemberships({ groupId, status } = {}) {
+  const list = getActiveDb().group_memberships || [];
+  return list.filter((m) => {
+    if (groupId && m.group_id !== groupId) return false;
+    if (status && m.status !== status) return false;
+    return true;
+  });
+}
+
+export function getGroupJoinRequests({ groupId, status } = {}) {
+  const list = getActiveDb().group_join_requests || [];
+  return list.filter((jr) => {
+    if (groupId && jr.group_id !== groupId) return false;
+    if (status && jr.status !== status) return false;
+    return true;
+  });
+}
+
+export async function createGroupRequest({
+  userEmail = '',
+  groupName,
+  location,
+  resubmitGroupId = null,
+}) {
+  const cleanGroupName = String(groupName || '').trim();
+  if (cleanGroupName.length < 2) {
+    throw new Error('Group name must be at least 2 characters.');
+  }
+  const pinCheck = validateExactLocationPin({
+    coords: { lat: location?.lat, lng: location?.lng },
+    pinConfirmed: location?.location_confirmed === true,
+  });
+  if (!pinCheck.ok) {
+    throw new Error(pinCheck.error);
+  }
+  const cleanLocation = {
+    name: String(location?.name || '').trim(),
+    address: String(location?.address || '').trim(),
+    landmark: String(location?.landmark || '').trim(),
+    pickup_phone: String(location?.pickup_phone || '').trim(),
+    pickup_phone_2: String(location?.pickup_phone_2 || '').trim(),
+    parent_hostel_id: location?.parent_hostel_id || null,
+    notes: String(location?.notes || '').trim(),
+    lat: pinCheck.coords.lat,
+    lng: pinCheck.coords.lng,
+    location_confirmed: true,
+  };
+  if (!cleanLocation.name || !cleanLocation.address || !cleanLocation.landmark) {
+    throw new Error('Building/place name, full address, and nearby landmark are required.');
+  }
+  if (!cleanLocation.pickup_phone) {
+    throw new Error('Main contact number is required.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('create_group_request', {
+      p_group_name: cleanGroupName,
+      p_location: cleanLocation,
+      p_resubmit_group_id: resubmitGroupId || null,
+    });
+    if (error) {
+      if (isMissingFunctionError(error, 'create_group_request')) {
+        throw new Error(
+          'Group Stay backend is not deployed yet. Apply supabase/migrations/202612190004_group_stay_and_location_review.sql.'
+        );
+      }
+      throw error;
+    }
+    remoteCache = {
+      ...remoteCache,
+      myGroupState: data || { ...EMPTY_GROUP_STATE },
+    };
+    saveRecipientBundleSnapshot(remoteCache.currentAuthUserId, remoteCache);
+    emitDataChange();
+    return remoteCache.myGroupState;
+  }
+
+  const db = readLocalDb();
+  const normalizedEmail = String(userEmail || '').trim().toLowerCase();
+  const user = db.users.find((u) => String(u.email || '').trim().toLowerCase() === normalizedEmail);
+  if (!user) {
+    throw new Error('Please complete your profile before creating a group.');
+  }
+  if ((db.group_memberships || []).some((m) => m.user_id === user.id && m.status === 'active')) {
+    throw new Error('You already belong to an active group. Contact Markaz Admin for changes.');
+  }
+  if (user.status === 'approved' && user.hostel_id) {
+    throw new Error(
+      'You already have an approved delivery location. Contact Markaz Admin for reassignment.'
+    );
+  }
+  if (
+    (db.group_join_requests || []).some((jr) => jr.user_id === user.id && jr.status === 'pending')
+  ) {
+    throw new Error('You already have a pending Group join request awaiting approval.');
+  }
+  if (cleanLocation.parent_hostel_id) {
+    const parent = db.hostels.find(
+      (h) =>
+        h.id === cleanLocation.parent_hostel_id &&
+        h.status === 'approved' &&
+        (h.location_scope || 'directory') === 'directory' &&
+        !h.parent_hostel_id
+    );
+    if (!parent) {
+      throw new Error('Selected parent hostel does not exist or is not an approved main hostel.');
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextHostels = [...db.hostels];
+  const nextGroups = [...(db.stay_groups || [])];
+
+  if (resubmitGroupId) {
+    const grpIdx = nextGroups.findIndex(
+      (g) => g.id === resubmitGroupId && g.created_by_user_id === user.id
+    );
+    if (grpIdx < 0) throw new Error('Group request not found.');
+    if (nextGroups[grpIdx].status !== 'rejected') {
+      throw new Error('Only rejected group requests can be edited and resubmitted.');
+    }
+    const targetGroup = nextGroups[grpIdx];
+    const hIdx = nextHostels.findIndex((h) => h.id === targetGroup.location_hostel_id);
+    if (hIdx >= 0) {
+      nextHostels[hIdx] = {
+        ...nextHostels[hIdx],
+        ...cleanLocation,
+        status: 'pending',
+        location_scope: 'group_private',
+        location_confirmed_by_user: true,
+        location_reviewed_at: null,
+        location_reviewed_by: null,
+        rejection_reason: '',
+        updated_at: nowIso,
+      };
+    }
+    nextGroups[grpIdx] = {
+      ...targetGroup,
+      group_name: cleanGroupName,
+      group_code: null,
+      status: 'pending',
+      approved_at: null,
+      approved_by: null,
+      rejection_reason: '',
+      updated_at: nowIso,
+    };
+  } else {
+    if (nextGroups.some((g) => g.created_by_user_id === user.id && g.status === 'pending')) {
+      throw new Error('You already have a pending Group Stay request awaiting admin review.');
+    }
+    const newHostelId = generateId('hostel');
+    nextHostels.push({
+      id: newHostelId,
+      ...cleanLocation,
+      status: 'pending',
+      submitted_by_user_id: user.id,
+      location_scope: 'group_private',
+      location_confirmed_by_user: true,
+      location_reviewed_at: null,
+      location_reviewed_by: null,
+      rejection_reason: '',
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    nextGroups.unshift({
+      id: generateId('grp'),
+      group_name: cleanGroupName,
+      group_code: null,
+      created_by_user_id: user.id,
+      location_hostel_id: newHostelId,
+      status: 'pending',
+      created_at: nowIso,
+      approved_at: null,
+      approved_by: null,
+      suspended_at: null,
+      suspended_by: null,
+      rejection_reason: '',
+      updated_at: nowIso,
+    });
+  }
+
+  const nextDb = { ...db, hostels: nextHostels, stay_groups: nextGroups };
+  writeLocalDb(nextDb);
+  return buildLocalGroupStateForUser(nextDb, user.id);
+}
+
+export async function lookupApprovedGroup(groupCode) {
+  const code = normalizeGroupCode(groupCode);
+  if (!isValidGroupCode(code)) {
+    return { found: false };
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('lookup_approved_group', {
+      p_group_code: code,
+    });
+    if (error) {
+      if (isMissingFunctionError(error, 'lookup_approved_group')) {
+        throw new Error(
+          'Group lookup backend is not deployed yet. Apply supabase/migrations/202612190004_group_stay_and_location_review.sql.'
+        );
+      }
+      throw error;
+    }
+    return data || { found: false };
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find(
+    (g) => normalizeGroupCode(g.group_code) === code && g.status === 'approved'
+  );
+  if (!group) return { found: false };
+  const hostel = db.hostels.find(
+    (h) =>
+      h.id === group.location_hostel_id &&
+      h.status === 'approved' &&
+      (h.location_scope || 'directory') === 'group_private'
+  );
+  if (!hostel) return { found: false };
+  const parentHostel = hostel.parent_hostel_id
+    ? db.hostels.find((h) => h.id === hostel.parent_hostel_id) || null
+    : null;
+  const memberCount = (db.group_memberships || []).filter(
+    (m) => m.group_id === group.id && m.status === 'active'
+  ).length;
+
+  return {
+    found: true,
+    group_id: group.id,
+    group_code: group.group_code,
+    group_name: group.group_name,
+    status: group.status,
+    building_name: hostel.name,
+    place_type: extractPlaceTypeFromHostel(hostel),
+    address_summary: hostel.address,
+    landmark: hostel.landmark,
+    is_beside_hostel: Boolean(hostel.parent_hostel_id),
+    parent_hostel_name: parentHostel?.name || null,
+    member_count: memberCount,
+  };
+}
+
+export async function requestGroupJoin({ groupCode, userEmail = '' }) {
+  const code = normalizeGroupCode(groupCode);
+  if (!isValidGroupCode(code)) {
+    throw new Error('Please enter a valid Group ID (for example, MS-GRP-8K29QX7P).');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('request_group_join', {
+      p_group_code: code,
+    });
+    if (error) {
+      if (isMissingFunctionError(error, 'request_group_join')) {
+        throw new Error(
+          'Group join backend is not deployed yet. Apply supabase/migrations/202612190004_group_stay_and_location_review.sql.'
+        );
+      }
+      throw error;
+    }
+    remoteCache = {
+      ...remoteCache,
+      myGroupState: data || { ...EMPTY_GROUP_STATE },
+    };
+    saveRecipientBundleSnapshot(remoteCache.currentAuthUserId, remoteCache);
+    emitDataChange();
+    return remoteCache.myGroupState;
+  }
+
+  const db = readLocalDb();
+  const normalizedEmail = String(userEmail || '').trim().toLowerCase();
+  const user = db.users.find((u) => String(u.email || '').trim().toLowerCase() === normalizedEmail);
+  if (!user) throw new Error('Please complete your profile before requesting to join a group.');
+  if ((db.group_memberships || []).some((m) => m.user_id === user.id && m.status === 'active')) {
+    throw new Error('You already belong to an active group.');
+  }
+  if (user.status === 'approved' && user.hostel_id) {
+    throw new Error(
+      'You already have an approved delivery location. Contact Markaz Admin for reassignment.'
+    );
+  }
+  if (
+    (db.stay_groups || []).some((g) => g.created_by_user_id === user.id && g.status === 'pending')
+  ) {
+    throw new Error('You already have a pending Group Stay creation request awaiting review.');
+  }
+  if (
+    (db.group_join_requests || []).some((jr) => jr.user_id === user.id && jr.status === 'pending')
+  ) {
+    throw new Error('You already have a pending join request awaiting admin approval.');
+  }
+
+  const group = (db.stay_groups || []).find(
+    (g) => normalizeGroupCode(g.group_code) === code && g.status === 'approved'
+  );
+  if (!group) throw new Error('Group not found or is not currently accepting join requests.');
+  const hostel = db.hostels.find(
+    (h) =>
+      h.id === group.location_hostel_id &&
+      h.status === 'approved' &&
+      (h.location_scope || 'directory') === 'group_private'
+  );
+  if (!hostel) throw new Error("This group's delivery location is not currently approved.");
+
+  const newReq = {
+    id: generateId('gjr'),
+    group_id: group.id,
+    user_id: user.id,
+    status: 'pending',
+    requested_at: new Date().toISOString(),
+    reviewed_at: null,
+    reviewed_by: null,
+    rejection_reason: '',
+  };
+  const nextDb = {
+    ...db,
+    group_join_requests: [newReq, ...(db.group_join_requests || [])],
+  };
+  writeLocalDb(nextDb);
+  return buildLocalGroupStateForUser(nextDb, user.id);
+}
+
+export async function approveGroupRequest(groupId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_approve_group', {
+      p_group_id: groupId,
+    });
+    if (error) throw error;
+    const updGroup = data?.group;
+    const updHostel = data?.hostel;
+    const newMem = data?.membership;
+    const updUser = normalizeUserRecord(data?.user);
+    remoteCache = {
+      ...remoteCache,
+      stay_groups: updGroup
+        ? remoteCache.stay_groups.map((g) => (g.id === updGroup.id ? updGroup : g))
+        : remoteCache.stay_groups,
+      hostels: updHostel
+        ? remoteCache.hostels.map((h) => (h.id === updHostel.id ? updHostel : h))
+        : remoteCache.hostels,
+      group_memberships: newMem
+        ? [newMem, ...remoteCache.group_memberships.filter((m) => m.id !== newMem.id)]
+        : remoteCache.group_memberships,
+      users: updUser
+        ? remoteCache.users.map((u) => (u.id === updUser.id ? updUser : u))
+        : remoteCache.users,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find((g) => g.id === groupId);
+  if (!group) throw new Error('Group request not found.');
+  if (group.status !== 'pending') throw new Error('Group request is no longer pending approval.');
+  const hostel = db.hostels.find((h) => h.id === group.location_hostel_id);
+  if (!hostel || !isGroupPrivateLocation(hostel)) {
+    throw new Error('Associated group delivery location is missing or invalid.');
+  }
+  const pinCheck = validateExactLocationPin({
+    coords: { lat: hostel.lat, lng: hostel.lng },
+    pinConfirmed: true,
+  });
+  if (!pinCheck.ok) throw new Error('Group delivery coordinates are missing or invalid.');
+  if (!isLocationReviewed(hostel)) {
+    throw new Error(
+      'Please review the exact map pin and click Mark Location Reviewed before approving.'
+    );
+  }
+  if (hostel.parent_hostel_id) {
+    const parent = db.hostels.find(
+      (h) =>
+        h.id === hostel.parent_hostel_id &&
+        h.status === 'approved' &&
+        (h.location_scope || 'directory') === 'directory' &&
+        !h.parent_hostel_id
+    );
+    if (!parent) {
+      throw new Error(
+        'The referenced parent hostel is no longer approved or available. Resolve or reject this request.'
+      );
+    }
+  }
+  const creator = db.users.find((u) => u.id === group.created_by_user_id);
+  if (!creator) throw new Error('Group creator account no longer exists.');
+  if (
+    (db.group_memberships || []).some((m) => m.user_id === creator.id && m.status === 'active')
+  ) {
+    throw new Error('Group creator already belongs to another active group.');
+  }
+
+  const existingCodes = (db.stay_groups || []).map((g) => g.group_code).filter(Boolean);
+  const groupCode = generateLocalGroupCode(existingCodes);
+  const nowIso = new Date().toISOString();
+  const adminEmail = db.app_settings?.authorized_admin_emails?.[0] || 'admin';
+
+  const updHostel = { ...hostel, status: 'approved', rejection_reason: '', updated_at: nowIso };
+  const updGroup = {
+    ...group,
+    status: 'approved',
+    group_code: groupCode,
+    approved_at: nowIso,
+    approved_by: adminEmail,
+    rejection_reason: '',
+    updated_at: nowIso,
+  };
+  const newMembership = {
+    id: generateId('gm'),
+    group_id: group.id,
+    user_id: creator.id,
+    role: 'leader',
+    status: 'active',
+    joined_at: nowIso,
+    left_at: null,
+    created_at: nowIso,
+  };
+  const updCreator = { ...creator, hostel_id: hostel.id, status: 'approved' };
+
+  writeLocalDb({
+    ...db,
+    hostels: db.hostels.map((h) => (h.id === hostel.id ? updHostel : h)),
+    stay_groups: (db.stay_groups || []).map((g) => (g.id === group.id ? updGroup : g)),
+    group_memberships: [newMembership, ...(db.group_memberships || [])],
+    users: db.users.map((u) => (u.id === creator.id ? updCreator : u)),
+    group_join_requests: (db.group_join_requests || []).map((jr) =>
+      jr.user_id === creator.id && jr.status === 'pending'
+        ? { ...jr, status: 'cancelled', reviewed_at: nowIso, reviewed_by: adminEmail }
+        : jr
+    ),
+  });
+
+  return { group: updGroup, hostel: updHostel, membership: newMembership, user: updCreator };
+}
+
+export async function rejectGroupRequest(groupId, reason) {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (!cleanReason) {
+    throw new Error('Please provide a rejection reason so the creator can correct and resubmit.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reject_group', {
+      p_group_id: groupId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    const updGroup = data?.group;
+    const updHostel = data?.hostel;
+    remoteCache = {
+      ...remoteCache,
+      stay_groups: updGroup
+        ? remoteCache.stay_groups.map((g) => (g.id === updGroup.id ? updGroup : g))
+        : remoteCache.stay_groups,
+      hostels: updHostel
+        ? remoteCache.hostels.map((h) => (h.id === updHostel.id ? updHostel : h))
+        : remoteCache.hostels,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find((g) => g.id === groupId);
+  if (!group || group.status !== 'pending') {
+    throw new Error('Only pending group requests can be rejected.');
+  }
+  const nowIso = new Date().toISOString();
+  const updGroup = {
+    ...group,
+    status: 'rejected',
+    group_code: null,
+    rejection_reason: cleanReason,
+    updated_at: nowIso,
+  };
+  let updHostel = null;
+  const nextHostels = db.hostels.map((h) => {
+    if (h.id !== group.location_hostel_id) return h;
+    updHostel = { ...h, status: 'rejected', rejection_reason: cleanReason, updated_at: nowIso };
+    return updHostel;
+  });
+  writeLocalDb({
+    ...db,
+    hostels: nextHostels,
+    stay_groups: (db.stay_groups || []).map((g) => (g.id === groupId ? updGroup : g)),
+  });
+  return { group: updGroup, hostel: updHostel };
+}
+
+export async function approveGroupJoinRequest(requestId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_approve_group_join_request', {
+      p_request_id: requestId,
+    });
+    if (error) throw error;
+    const updReq = data?.request;
+    const newMem = data?.membership;
+    const updUser = normalizeUserRecord(data?.user);
+    remoteCache = {
+      ...remoteCache,
+      group_join_requests: updReq
+        ? remoteCache.group_join_requests.map((jr) => (jr.id === updReq.id ? updReq : jr))
+        : remoteCache.group_join_requests,
+      group_memberships: newMem
+        ? [newMem, ...remoteCache.group_memberships.filter((m) => m.id !== newMem.id)]
+        : remoteCache.group_memberships,
+      users: updUser
+        ? remoteCache.users.map((u) => (u.id === updUser.id ? updUser : u))
+        : remoteCache.users,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const req = (db.group_join_requests || []).find((jr) => jr.id === requestId);
+  if (!req || req.status !== 'pending') throw new Error('This join request is no longer pending.');
+  const group = (db.stay_groups || []).find((g) => g.id === req.group_id);
+  if (!group || group.status !== 'approved') {
+    throw new Error('Cannot approve join request: group is not approved or is currently suspended.');
+  }
+  const hostel = db.hostels.find(
+    (h) => h.id === group.location_hostel_id && h.status === 'approved' && isGroupPrivateLocation(h)
+  );
+  if (!hostel) throw new Error('Group delivery location is not approved.');
+  const user = db.users.find((u) => u.id === req.user_id);
+  if (!user) throw new Error('Applicant account no longer exists.');
+  if ((db.group_memberships || []).some((m) => m.user_id === user.id && m.status === 'active')) {
+    throw new Error('Applicant already belongs to an active group.');
+  }
+  if (user.status === 'approved' && user.hostel_id) {
+    throw new Error('Applicant already has an approved delivery location.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const adminEmail = db.app_settings?.authorized_admin_emails?.[0] || 'admin';
+  const newMembership = {
+    id: generateId('gm'),
+    group_id: group.id,
+    user_id: user.id,
+    role: 'member',
+    status: 'active',
+    joined_at: nowIso,
+    left_at: null,
+    created_at: nowIso,
+  };
+  const updUser = { ...user, hostel_id: hostel.id, status: 'approved' };
+  const updReq = {
+    ...req,
+    status: 'approved',
+    reviewed_at: nowIso,
+    reviewed_by: adminEmail,
+    rejection_reason: '',
+  };
+
+  writeLocalDb({
+    ...db,
+    group_memberships: [newMembership, ...(db.group_memberships || [])],
+    users: db.users.map((u) => (u.id === user.id ? updUser : u)),
+    group_join_requests: (db.group_join_requests || []).map((jr) =>
+      jr.id === requestId ? updReq : jr
+    ),
+  });
+  return { request: updReq, membership: newMembership, user: updUser };
+}
+
+export async function rejectGroupJoinRequest(requestId, reason) {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (!cleanReason) {
+    throw new Error('Please provide a rejection reason.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reject_group_join_request', {
+      p_request_id: requestId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    if (data?.id) {
+      remoteCache = {
+        ...remoteCache,
+        group_join_requests: remoteCache.group_join_requests.map((jr) =>
+          jr.id === requestId ? data : jr
+        ),
+      };
+      emitDataChange();
+    }
+    return data;
+  }
+
+  const db = readLocalDb();
+  const req = (db.group_join_requests || []).find((jr) => jr.id === requestId);
+  if (!req || req.status !== 'pending') throw new Error('Only pending join requests can be rejected.');
+  const nowIso = new Date().toISOString();
+  const adminEmail = db.app_settings?.authorized_admin_emails?.[0] || 'admin';
+  const updReq = {
+    ...req,
+    status: 'rejected',
+    reviewed_at: nowIso,
+    reviewed_by: adminEmail,
+    rejection_reason: cleanReason,
+  };
+  writeLocalDb({
+    ...db,
+    group_join_requests: (db.group_join_requests || []).map((jr) =>
+      jr.id === requestId ? updReq : jr
+    ),
+  });
+  return updReq;
+}
+
+export async function suspendGroup(groupId, reason = '') {
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_suspend_group', {
+      p_group_id: groupId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    if (data?.id) {
+      remoteCache = {
+        ...remoteCache,
+        stay_groups: remoteCache.stay_groups.map((g) => (g.id === groupId ? data : g)),
+      };
+      emitDataChange('rider_sync');
+      void broadcastSyncSignal('rider_sync');
+    }
+    return data;
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find((g) => g.id === groupId);
+  if (!group || group.status !== 'approved') throw new Error('Only approved groups can be suspended.');
+  const nowIso = new Date().toISOString();
+  const upd = {
+    ...group,
+    status: 'suspended',
+    suspended_at: nowIso,
+    suspended_by: db.app_settings?.authorized_admin_emails?.[0] || 'admin',
+    rejection_reason: cleanReason,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    stay_groups: (db.stay_groups || []).map((g) => (g.id === groupId ? upd : g)),
+  });
+  return upd;
+}
+
+export async function reinstateGroup(groupId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_reinstate_group', {
+      p_group_id: groupId,
+    });
+    if (error) throw error;
+    if (data?.id) {
+      remoteCache = {
+        ...remoteCache,
+        stay_groups: remoteCache.stay_groups.map((g) => (g.id === groupId ? data : g)),
+      };
+      emitDataChange('rider_sync');
+      void broadcastSyncSignal('rider_sync');
+    }
+    return data;
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find((g) => g.id === groupId);
+  if (!group || group.status !== 'suspended') {
+    throw new Error('Only suspended groups can be reinstated.');
+  }
+  const nowIso = new Date().toISOString();
+  const upd = {
+    ...group,
+    status: 'approved',
+    suspended_at: null,
+    suspended_by: null,
+    rejection_reason: '',
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    stay_groups: (db.stay_groups || []).map((g) => (g.id === groupId ? upd : g)),
+  });
+  return upd;
+}
+
+export async function removeGroupMember(groupId, userId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_remove_group_member', {
+      p_group_id: groupId,
+      p_user_id: userId,
+    });
+    if (error) throw error;
+    const updMem = data?.membership;
+    const updUser = normalizeUserRecord(data?.user);
+    remoteCache = {
+      ...remoteCache,
+      group_memberships: updMem
+        ? remoteCache.group_memberships.map((m) => (m.id === updMem.id ? updMem : m))
+        : remoteCache.group_memberships,
+      users: updUser
+        ? remoteCache.users.map((u) => (u.id === updUser.id ? updUser : u))
+        : remoteCache.users,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const group = (db.stay_groups || []).find((g) => g.id === groupId);
+  if (!group) throw new Error('Group not found.');
+  const mem = (db.group_memberships || []).find(
+    (m) => m.group_id === groupId && m.user_id === userId && m.status === 'active'
+  );
+  if (!mem) throw new Error('Active membership not found for this user.');
+  const nowIso = new Date().toISOString();
+  const updMem = { ...mem, status: 'removed', left_at: nowIso };
+  let updUser = null;
+  const nextUsers = db.users.map((u) => {
+    if (u.id === userId && u.hostel_id === group.location_hostel_id) {
+      updUser = { ...u, hostel_id: null, status: 'pending' };
+      return updUser;
+    }
+    return u;
+  });
+  writeLocalDb({
+    ...db,
+    group_memberships: (db.group_memberships || []).map((m) => (m.id === mem.id ? updMem : m)),
+    users: nextUsers,
+  });
+  return { membership: updMem, user: updUser };
+}
+
+export async function transferGroupLeadership(groupId, newLeaderUserId) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_transfer_group_leadership', {
+      p_group_id: groupId,
+      p_new_leader_user_id: newLeaderUserId,
+    });
+    if (error) throw error;
+    remoteCache = {
+      ...remoteCache,
+      group_memberships: remoteCache.group_memberships.map((m) => {
+        if (m.group_id !== groupId || m.status !== 'active') return m;
+        return m.user_id === newLeaderUserId
+          ? { ...m, role: 'leader' }
+          : { ...m, role: 'member' };
+      }),
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const target = (db.group_memberships || []).find(
+    (m) => m.group_id === groupId && m.user_id === newLeaderUserId && m.status === 'active'
+  );
+  if (!target) throw new Error('Selected user is not an active member of this group.');
+  writeLocalDb({
+    ...db,
+    group_memberships: (db.group_memberships || []).map((m) => {
+      if (m.group_id !== groupId || m.status !== 'active') return m;
+      return m.user_id === newLeaderUserId ? { ...m, role: 'leader' } : { ...m, role: 'member' };
+    }),
+  });
+  return { ...target, role: 'leader' };
 }

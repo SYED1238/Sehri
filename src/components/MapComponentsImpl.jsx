@@ -882,6 +882,7 @@ export function LocationPickerMap({
   lat,
   lng,
   onChange,
+  onConfirmPin,
   onPlaceDetails,
   heightClass = 'h-64',
   interactive = true,
@@ -906,6 +907,8 @@ export function LocationPickerMap({
 
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onConfirmPinRef = useRef(onConfirmPin);
+  onConfirmPinRef.current = onConfirmPin;
   const onPlaceDetailsRef = useRef(onPlaceDetails);
   onPlaceDetailsRef.current = onPlaceDetails;
   const geocodeSeqRef = useRef(0);
@@ -999,15 +1002,16 @@ export function LocationPickerMap({
   };
 
   const handleConfirmFullscreen = () => {
+    const confirmedCoords = { lat: validLat, lng: validLng };
     if (resolvedPlace?.formattedAddress) {
       onPlaceDetailsRef.current?.({
-        lat: validLat,
-        lng: validLng,
+        ...confirmedCoords,
         ...resolvedPlace,
       });
     } else if (resolving) {
       applyPendingResolveRef.current = true;
     }
+    onConfirmPinRef.current?.(confirmedCoords);
     setFullscreenOpen(false);
   };
 

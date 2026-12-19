@@ -61,12 +61,13 @@ export function AdminDashboardTab({
       '',
       ...summary.rows.map((r) => {
         const prefix = r.parentHostel ? `  ↳ [Beside ${r.parentHostel.name}] ` : '• ';
+        const groupTag = r.isGroupLocation ? ' [Group Stay]' : '';
         const pkgs =
           r.dispatch.status !== 'preparing' && r.dispatch.meal_count_snapshot !== null
             ? r.dispatch.meal_count_snapshot
             : r.packagesToPack;
         const phone = r.hostel.pickup_phone ? ` (${r.hostel.pickup_phone})` : '';
-        return `${prefix}${r.hostel.name}: *${pkgs} pkgs* [${r.dispatch.status.toUpperCase()}]${phone}`;
+        return `${prefix}${r.hostel.name}${groupTag}: *${pkgs} pkgs* [${r.dispatch.status.toUpperCase()}]${phone}`;
       }),
     ];
     const text = lines.join('\n');
@@ -313,6 +314,17 @@ export function AdminDashboardTab({
         </div>
       </div>
 
+      {/* Suspended Group Locations Notice */}
+      {summary.suspendedGroupLocationsCount > 0 ? (
+        <div className="no-print flex items-center gap-2 rounded-[20px] border border-[#F3B34F]/70 bg-[#FFF7E6] px-4 py-3 text-xs font-semibold text-[#8B5A12]">
+          <BellRing className="h-4 w-4 shrink-0 text-[#D9822B]" />
+          <span>
+            {summary.suspendedGroupLocationsCount} suspended Group Stay location(s) are currently
+            excluded from today&apos;s kitchen count and rider dispatch.
+          </span>
+        </div>
+      ) : null}
+
       {/* Dispatch Control & Kitchen Packing Table */}
       <div className="glass-card no-print rounded-[28px] p-4 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -413,7 +425,14 @@ export function AdminDashboardTab({
                           <CornerDownRight className="mt-0.5 h-4 w-4 shrink-0 text-[#E66B50]" />
                         ) : null}
                         <div>
-                          <p className="font-display font-bold text-[#191817]">{hostel.name}</p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-display font-bold text-[#191817]">{hostel.name}</p>
+                            {row.isGroupLocation ? (
+                              <span className="rounded-full border border-[#191817]/15 bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold tracking-[0.04em] text-[#F3B34F] uppercase">
+                                Group Stay
+                              </span>
+                            ) : null}
+                          </div>
                           <p className="text-xs text-[#5C544D]">
                             {parentHostel ? `Under ${parentHostel.name} • ` : ''}
                             {hostel.landmark}
@@ -537,9 +556,16 @@ export function AdminDashboardTab({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h4 className="font-display text-sm font-extrabold text-[#191817]">
-                      {hostel.name}
-                    </h4>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h4 className="font-display text-sm font-extrabold text-[#191817]">
+                        {hostel.name}
+                      </h4>
+                      {row.isGroupLocation ? (
+                        <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[9.5px] font-extrabold text-[#F3B34F] uppercase">
+                          Group Stay
+                        </span>
+                      ) : null}
+                    </div>
                     {parentHostel ? (
                       <p className="text-[11px] font-bold text-[#8B5A12]">
                         Under: {parentHostel.name}
@@ -664,6 +690,7 @@ export function AdminDashboardTab({
                   <td className="py-2 pr-2 font-mono">[ ]</td>
                   <td className="py-2 pr-3 font-bold">
                     {r.parentHostel ? `↳ ${r.hostel.name}` : r.hostel.name}
+                    {r.isGroupLocation ? ' [Group Stay]' : ''}
                     {r.parentHostel ? ` (Beside ${r.parentHostel.name})` : ''}
                   </td>
                   <td className="py-2 pr-3">

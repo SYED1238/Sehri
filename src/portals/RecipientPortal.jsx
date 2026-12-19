@@ -30,14 +30,18 @@ import { parseHostelMeta } from '../utils/hostelUtils';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import {
+  createGroupRequest,
   getDispatchForHostelDay,
   getHostelById,
   getHostels,
+  getMyGroupState,
   getUserByEmail,
   getUserCalendarAvailability,
   getUserCalendarDetails,
+  lookupApprovedGroup,
   manualRefreshData,
   registerRecipient,
+  requestGroupJoin,
   saveRecipientProfile,
   setUserDayAvailability,
   setUserDaysAvailability,
@@ -71,6 +75,7 @@ import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { HostelsOverviewMap } from '../components/MapComponents';
 import { AnimatedGoogleButton } from '../components/AnimatedGoogleButton';
 import { GoogleSignInModal } from './recipient/GoogleSignInModal';
+import { GroupStayPanel } from './recipient/GroupStayPanel';
 import { HostelSelectionForm } from './recipient/HostelSelectionForm';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
@@ -132,11 +137,27 @@ export function RecipientPortal() {
 
   const recipientSession = auth.recipientSession;
   const userRecord = recipientSession ? getUserByEmail(recipientSession.email) : null;
+  const groupState = recipientSession ? getMyGroupState(recipientSession.email) : null;
   const approvedHostels = getHostels({ status: 'approved' });
   const assignedHostel = userRecord?.hostel_id ? getHostelById(userRecord.hostel_id) : null;
   const parentHostel = assignedHostel?.parent_hostel_id
     ? getHostelById(assignedHostel.parent_hostel_id)
     : null;
+  const isActiveGroupMember = Boolean(groupState?.active_membership && groupState?.group);
+  const isGroupSuspended = Boolean(isActiveGroupMember && groupState?.group?.status === 'suspended');
+  const hasPendingGroupRequest = groupState?.group?.status === 'pending';
+  const hasPendingJoinRequest = groupState?.latest_join_request?.status === 'pending';
+  const hasRejectedGroupRequest =
+    !isActiveGroupMember && groupState?.group?.status === 'rejected' && !userRecord?.hostel_id;
+  const hasRejectedJoinRequest =
+    !isActiveGroupMember &&
+    !hasPendingGroupRequest &&
+    groupState?.latest_join_request?.status === 'rejected' &&
+    !userRecord?.hostel_id;
+  const wasRemovedFromGroup =
+    !isActiveGroupMember &&
+    groupState?.past_membership?.status === 'removed' &&
+    !userRecord?.hostel_id;
 
   const currentDay = Number(settings.current_ramadan_day) || 14;
   const todayDate = getGregorianDateForRamadanDay(settings.ramadan_start_date, currentDay);
@@ -233,12 +254,56 @@ export function RecipientPortal() {
       setResubmitDraftProfile(null);
       showToast(
         payload.newHostel
-          ? 'Registration & new hostel pin submitted for Markaz approval!'
+          ? 'Registration & exact location pin submitted for Markaz approval!'
           : 'Registration submitted! Awaiting Markaz Admin approval.',
         { type: 'success' }
       );
     } catch (err) {
       showToast(err?.message || 'Could not submit registration.', { type: 'error' });
+      throw err;
+    }
+  };
+
+  const handleCreateGroupSubmit = async ({ groupName, location, resubmitGroupId }) => {
+    if (!recipientSession) return;
+    try {
+      await createGroupRequest({
+        userEmail: recipientSession.email,
+        groupName,
+        location,
+        resubmitGroupId,
+      });
+      setEditingProfile(false);
+      setResubmitStage(null);
+      setResubmitDraftProfile(null);
+      showToast(
+        'Your group request has been submitted. The Markaz administration team will review your group details and delivery location.',
+        { type: 'success', title: 'Group Request Submitted' }
+      );
+    } catch (err) {
+      showToast(err?.message || 'Could not submit group request.', { type: 'error' });
+      throw err;
+    }
+  };
+
+  const handleLookupGroup = async (groupCode) => lookupApprovedGroup(groupCode);
+
+  const handleRequestGroupJoin = async (groupCode) => {
+    if (!recipientSession) return;
+    try {
+      await requestGroupJoin({
+        groupCode,
+        userEmail: recipientSession.email,
+      });
+      setEditingProfile(false);
+      setResubmitStage(null);
+      setResubmitDraftProfile(null);
+      showToast('Join request submitted! Awaiting Markaz Admin approval.', {
+        type: 'success',
+        title: 'Join Request Sent',
+      });
+    } catch (err) {
+      showToast(err?.message || 'Could not submit join request.', { type: 'error' });
       throw err;
     }
   };
@@ -300,8 +365,22 @@ export function RecipientPortal() {
     try {
       await manualRefreshData();
       const latest = recipientSession ? getUserByEmail(recipientSession.email) : null;
+      const latestGroupState = recipientSession ? getMyGroupState(recipientSession.email) : null;
       if (latest?.status === 'approved') {
-        showToast('Your account is approved! Unlocking your Sehri calendar.', { type: 'success' });
+        showToast(
+          latestGroupState?.active_membership
+            ? 'Your group stay is approved! Your Group ID & Sehri calendar are ready.'
+            : 'Your account is approved! Unlocking your Sehri calendar.',
+          { type: 'success' }
+        );
+      } else if (latestGroupState?.group?.status === 'rejected') {
+        showToast('Your group request needs updates — please check the coordinator feedback.', {
+          type: 'amber',
+        });
+      } else if (latestGroupState?.latest_join_request?.status === 'rejected') {
+        showToast('Your join request was not approved — please review the feedback.', {
+          type: 'amber',
+        });
       } else if (latest?.status === 'rejected') {
         showToast('Registration status updated — please review your details.', { type: 'amber' });
       } else {
@@ -574,7 +653,54 @@ export function RecipientPortal() {
     );
   }
 
-  // 2B. STAGE 2 — SELECT HOSTEL & SUBMIT REQUEST (after profile creation)
+  // 2B. PENDING GROUP CREATION OR PENDING GROUP JOIN REQUEST
+  if (
+    !isActiveGroupMember &&
+    (hasPendingGroupRequest || hasPendingJoinRequest) &&
+    userRecord.status !== 'approved'
+  ) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 pb-16">
+        <OnboardingAccountBar email={recipientSession.email} onSignOut={handleSignOut} />
+
+        <GroupStayPanel
+          groupState={groupState}
+          approvedHostels={approvedHostels}
+          profilePreview={userRecord}
+          refreshing={refreshingStatus || backend.hydrating}
+          onCreateGroup={handleCreateGroupSubmit}
+          onLookupGroup={handleLookupGroup}
+          onRequestJoin={handleRequestGroupJoin}
+          onRefresh={handleRefreshApprovalStatus}
+          onNotify={(msg, type = 'success') => showToast(msg, { type })}
+        />
+
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+          <button type="button" onClick={handleSignOut} className="fb-btn-cream text-xs">
+            <LogOut className="h-4 w-4" />
+            <span>Switch Account / Sign Out</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeleteModalOpen(true)}
+            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full border border-[#DC2626]/35 bg-[#FEF2F2] px-5 py-2.5 text-xs font-bold text-[#DC2626] transition hover:bg-[#DC2626] hover:text-white"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Delete Account</span>
+          </button>
+        </div>
+
+        <DeleteAccountModal
+          open={deleteModalOpen}
+          onClose={() => setDeleteModalOpen(false)}
+          userRecord={userRecord}
+          onConfirmDelete={handleConfirmDeleteAccount}
+        />
+      </div>
+    );
+  }
+
+  // 2C. STAGE 2 — SELECT HOSTEL / BESIDE / SINGLE PERSON / GROUP STAY (after profile creation)
   if (userRecord.status === 'pending' && !userRecord.hostel_id) {
     return (
       <div className="mx-auto max-w-3xl space-y-3.5 pb-16">
@@ -593,15 +719,26 @@ export function RecipientPortal() {
             googleSession={recipientSession}
             profileUser={userRecord}
             approvedHostels={approvedHostels}
+            groupState={groupState}
+            initialMode={
+              hasRejectedGroupRequest || hasRejectedJoinRequest || wasRemovedFromGroup
+                ? 'group'
+                : 'existing'
+            }
             onEditProfile={() => setEditingProfile(true)}
             onSubmit={handleOnboardingSubmit}
+            onCreateGroup={handleCreateGroupSubmit}
+            onLookupGroup={handleLookupGroup}
+            onRequestJoin={handleRequestGroupJoin}
+            onRefreshGroup={handleRefreshApprovalStatus}
+            onNotify={(msg, type = 'success') => showToast(msg, { type })}
           />
         )}
       </div>
     );
   }
 
-  // 2C. UPDATE / RESUBMIT DETAILS OR HOSTEL (from Rejected or Approved portal)
+  // 2D. UPDATE / RESUBMIT DETAILS OR HOSTEL (from Rejected or Approved non-group portal)
   if (resubmitStage) {
     const activeResubmitProfile = resubmitDraftProfile || userRecord;
     return (
@@ -612,7 +749,7 @@ export function RecipientPortal() {
           <OnboardingForm
             googleSession={recipientSession}
             initialUser={activeResubmitProfile}
-            submitLabel="Save & Continue to Hostel"
+            submitLabel="Save & Continue to Location"
             onSubmitProfile={handleResubmitProfileStep}
             onCancel={() => {
               setResubmitStage(null);
@@ -624,9 +761,16 @@ export function RecipientPortal() {
             googleSession={recipientSession}
             profileUser={activeResubmitProfile}
             approvedHostels={approvedHostels}
+            groupState={groupState}
+            initialHostel={assignedHostel?.status === 'rejected' ? assignedHostel : null}
             isResubmitting={true}
             onEditProfile={() => setResubmitStage('profile')}
             onSubmit={handleOnboardingSubmit}
+            onCreateGroup={handleCreateGroupSubmit}
+            onLookupGroup={handleLookupGroup}
+            onRequestJoin={handleRequestGroupJoin}
+            onRefreshGroup={handleRefreshApprovalStatus}
+            onNotify={(msg, type = 'success') => showToast(msg, { type })}
             onCancelResubmit={() => {
               setResubmitStage(null);
               setResubmitDraftProfile(null);
@@ -780,8 +924,18 @@ export function RecipientPortal() {
             </h2>
             <p className="mx-auto max-w-md text-sm leading-relaxed text-[#5C544D]">
               The Markaz coordinator could not approve your registration as submitted (this usually
-              happens if the hostel pin or phone number needs correction).
+              happens if the exact location pin or phone number needs correction).
             </p>
+            {assignedHostel?.rejection_reason ? (
+              <div className="mx-auto max-w-md rounded-[18px] border border-[#E66B50]/45 bg-[#FCEAE6] px-4 py-3 text-left text-xs font-semibold text-[#9E3520]">
+                <span className="block text-[10px] font-extrabold tracking-[0.08em] uppercase">
+                  Coordinator Reason
+                </span>
+                <span className="mt-0.5 block leading-relaxed">
+                  {assignedHostel.rejection_reason}
+                </span>
+              </div>
+            ) : null}
           </div>
 
           <div className="mx-auto max-w-md rounded-[22px] border border-[#DFD5C5] bg-[#F5F0E7] p-4 text-left space-y-1.5 text-xs">
@@ -854,13 +1008,33 @@ export function RecipientPortal() {
 
   const navItems = [
     { id: 'calendar', label: 'Calendar', icon: CalendarDays },
-    { id: 'hostel', label: 'My Hostel', icon: Building2 },
+    ...(isActiveGroupMember
+      ? [{ id: 'group', label: 'Group Stay', icon: Users }]
+      : [{ id: 'hostel', label: 'My Hostel', icon: Building2 }]),
     { id: 'profile', label: 'Account', icon: User },
   ];
 
   return (
     <div className="mx-auto max-w-[1160px] space-y-5 pb-32 sm:pb-14">
       <AnnouncementBanner notice={settings.announcement} />
+      {isGroupSuspended ? (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-[22px] border border-[#DC2626]/40 bg-[#FEF2F2] px-4 py-3.5 text-xs text-[#7F1D1D]"
+        >
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#DC2626]" />
+          <div>
+            <p className="font-display font-extrabold text-[#991B1B]">
+              Group Stay Suspended — Operations Restricted
+            </p>
+            <p className="mt-0.5 leading-relaxed">
+              Your group <strong>{groupState.group.group_name}</strong> is currently suspended. New
+              memberships and meal deliveries are paused until Markaz Admin reinstates the group.
+              {groupState.group.rejection_reason ? ` Reason: ${groupState.group.rejection_reason}` : ''}
+            </p>
+          </div>
+        </div>
+      ) : null}
       <section className="glass-card rounded-[28px] p-5 sm:p-7">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1.5">
@@ -1062,7 +1236,21 @@ export function RecipientPortal() {
         />
       )}
 
-      {activeTab === 'hostel' && (
+      {activeTab === 'group' && isActiveGroupMember ? (
+        <GroupStayPanel
+          groupState={groupState}
+          approvedHostels={approvedHostels}
+          profilePreview={userRecord}
+          refreshing={refreshingDashboard || backend.hydrating}
+          onCreateGroup={handleCreateGroupSubmit}
+          onLookupGroup={handleLookupGroup}
+          onRequestJoin={handleRequestGroupJoin}
+          onRefresh={handleRefreshDashboard}
+          onNotify={(msg, type = 'success') => showToast(msg, { type })}
+        />
+      ) : null}
+
+      {activeTab === 'hostel' && !isActiveGroupMember && (
         <section className="glass-card rounded-[28px] p-5 sm:p-7 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -1144,17 +1332,19 @@ export function RecipientPortal() {
                   <span>Directions</span>
                 </a>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResubmitDraftProfile(null);
-                    setResubmitStage('hostel');
-                  }}
-                  className="fb-btn-cream text-xs"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-[#E66B50]" />
-                  <span>Change Hostel / Request Pin</span>
-                </button>
+                {!isActiveGroupMember ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResubmitDraftProfile(null);
+                      setResubmitStage('hostel');
+                    }}
+                    className="fb-btn-cream text-xs"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-[#E66B50]" />
+                    <span>Change Hostel / Request Pin</span>
+                  </button>
+                ) : null}
               </div>
             </>
           ) : null}
@@ -1315,17 +1505,23 @@ export function RecipientPortal() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setResubmitDraftProfile(null);
-                  setResubmitStage('profile');
-                }}
-                className="fb-btn-cream text-xs"
-              >
-                <RefreshCw className="h-4 w-4 text-[#E66B50]" />
-                <span>Update Details / Hostel</span>
-              </button>
+              {!isActiveGroupMember ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResubmitDraftProfile(null);
+                    setResubmitStage('profile');
+                  }}
+                  className="fb-btn-cream text-xs"
+                >
+                  <RefreshCw className="h-4 w-4 text-[#E66B50]" />
+                  <span>Update Details / Hostel</span>
+                </button>
+              ) : (
+                <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3.5 py-2 text-[11px] font-semibold text-[#5C544D]">
+                  Active Group Stay member — contact Markaz Admin to change location
+                </span>
+              )}
               <button type="button" onClick={handleSignOut} className="fb-btn-charcoal">
                 <LogOut className="h-4 w-4 text-[#F3B34F]" />
                 <span>Sign Out of Google Session</span>

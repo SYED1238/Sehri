@@ -128,3 +128,93 @@ export function formatPinTitle(categoryLabel) {
   if (!clean) return 'Pin Delivery Location';
   return /location$/i.test(clean) ? `Pin ${clean}` : `Pin ${clean} Location`;
 }
+
+export const GROUP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const GROUP_CODE_REGEX = /^MS-GRP-[A-HJ-NP-Z2-9]{8}$/;
+
+export function normalizeGroupCode(raw) {
+  return String(raw || '').trim().toUpperCase();
+}
+
+export function isValidGroupCode(raw) {
+  return GROUP_CODE_REGEX.test(normalizeGroupCode(raw));
+}
+
+export function generateLocalGroupCode(existingCodes = []) {
+  const taken = new Set(existingCodes.map((c) => normalizeGroupCode(c)).filter(Boolean));
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const bytes = new Uint8Array(8);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      throw new Error('Secure random generator unavailable for Group ID creation.');
+    }
+    let suffix = '';
+    for (let i = 0; i < 8; i += 1) {
+      suffix += GROUP_CODE_ALPHABET[bytes[i] % GROUP_CODE_ALPHABET.length];
+    }
+    const candidate = `MS-GRP-${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  throw new Error('Could not generate a unique Group ID.');
+}
+
+const STRICT_NUMBER_REGEX = /^-?[0-9]+(\.[0-9]+)?$/;
+
+export function parseStrictCoord(value, min, max) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < min || value > max) return null;
+    return Number(value.toFixed(6));
+  }
+  const str = String(value).trim();
+  if (!str || !STRICT_NUMBER_REGEX.test(str)) return null;
+  const num = Number(str);
+  if (!Number.isFinite(num) || num < min || num > max) return null;
+  return Number(num.toFixed(6));
+}
+
+export function isValidLatLng(lat, lng) {
+  return parseStrictCoord(lat, -90, 90) !== null && parseStrictCoord(lng, -180, 180) !== null;
+}
+
+export function validateExactLocationPin({ coords, pinConfirmed } = {}) {
+  const lat = parseStrictCoord(coords?.lat, -90, 90);
+  const lng = parseStrictCoord(coords?.lng, -180, 180);
+  if (lat === null || lng === null) {
+    return {
+      ok: false,
+      error: 'Please drop the map pin on your exact delivery entrance before submitting.',
+      coords: null,
+    };
+  }
+  if (pinConfirmed !== true) {
+    return {
+      ok: false,
+      error: 'Please inspect your selected map marker and click "Confirm Exact Pin" before submitting.',
+      coords: { lat, lng },
+    };
+  }
+  return {
+    ok: true,
+    error: '',
+    coords: { lat, lng },
+  };
+}
+
+export function isGroupPrivateLocation(hostel) {
+  return hostel?.location_scope === 'group_private';
+}
+
+export function isLocationReviewed(hostel) {
+  return Boolean(
+    hostel?.location_reviewed_at && String(hostel?.location_reviewed_by || '').trim()
+  );
+}
+
+export function formatExactCoords(lat, lng, decimals = 6) {
+  const validLat = parseStrictCoord(lat, -90, 90);
+  const validLng = parseStrictCoord(lng, -180, 180);
+  if (validLat === null || validLng === null) return 'Invalid coordinates';
+  return `${validLat.toFixed(decimals)}, ${validLng.toFixed(decimals)}`;
+}

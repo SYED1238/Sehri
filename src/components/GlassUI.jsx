@@ -72,14 +72,19 @@ export function StatusBadge({ status, label, className = '' }) {
  */
 export function MobileBottomNav({ items, activeId, onChange }) {
   const compact = items.length > 5;
+  const scrollable = items.length > 6;
   return (
     <nav
       aria-label="Portal sections"
       className="no-print fixed right-3 bottom-3 left-3 z-40 sm:hidden pb-safe"
     >
       <div
-        className={`mx-auto flex items-center justify-around rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md ${
-          compact ? 'max-w-lg gap-0.5 p-1' : 'max-w-md gap-1 p-1.5'
+        className={`mx-auto flex items-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md ${
+          scrollable
+            ? 'max-w-lg justify-start gap-0.5 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+            : compact
+              ? 'max-w-lg justify-around gap-0.5 p-1'
+              : 'max-w-md justify-around gap-1 p-1.5'
         }`}
       >
         {items.map((item) => {
@@ -90,8 +95,12 @@ export function MobileBottomNav({ items, activeId, onChange }) {
               key={item.id}
               type="button"
               onClick={() => onChange(item.id)}
-              className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1 font-bold transition-all duration-200 ${
-                compact ? 'px-1 text-[9.5px]' : 'px-2 text-[11px]'
+              className={`relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full py-1 font-bold transition-all duration-200 ${
+                scrollable
+                  ? 'min-w-[58px] shrink-0 px-1.5 text-[9.5px]'
+                  : compact
+                    ? 'min-w-0 flex-1 px-1 text-[9.5px]'
+                    : 'min-w-0 flex-1 px-2 text-[11px]'
               } ${
                 active
                   ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_20px_-10px_rgba(25,24,23,0.55)]'

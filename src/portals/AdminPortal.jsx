@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Building2,
   ClipboardCheck,
+  Home,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -18,6 +19,8 @@ import { GlassModal, MobileBottomNav } from '../components/GlassUI';
 import {
   adjustInventoryItemQuantity,
   approveAndPurgeDeletionRequest,
+  approveGroupJoinRequest,
+  approveGroupRequest,
   approveHostel,
   approveUser,
   bulkApproveUsers,
@@ -31,21 +34,31 @@ import {
   dismissDeletionRequest,
   ensureAdminDayLoaded,
   getDeletionRequests,
+  getGroupJoinRequests,
+  getGroupMemberships,
   getHostels,
   getInventoryCategories,
   getInventoryItems,
   getKitchenSummaryForDay,
+  getStayGroups,
   getUsers,
   isInventorySchemaReady,
   isUsingLiveSupabase,
   manualRefreshData,
   markAllHostelsReady,
+  markLocationReviewed,
+  reinstateGroup,
+  rejectGroupJoinRequest,
+  rejectGroupRequest,
   rejectHostel,
   rejectUser,
+  removeGroupMember,
   resetDemoData,
   setHostelDispatchStatus,
   setInventoryItemStock,
   setUserDayAvailability,
+  suspendGroup,
+  transferGroupLeadership,
   updateHostel,
   updateInventoryCategory,
   updateInventoryItem,
@@ -63,6 +76,7 @@ import {
 import { AdminLoginGate } from './admin/AdminLoginGate';
 import { AdminDashboardTab } from './admin/AdminDashboardTab';
 import { AdminHostelsTab } from './admin/AdminHostelsTab';
+import { AdminGroupsTab } from './admin/AdminGroupsTab';
 import { AdminApprovalsTab } from './admin/AdminApprovalsTab';
 import { AdminPeopleTab } from './admin/AdminPeopleTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
@@ -185,8 +199,18 @@ export function AdminPortal() {
   }
 
   const summary = getKitchenSummaryForDay(selectedDay, new Date(clockTick));
-  const pendingUsers = getUsers({ status: 'pending' }).filter((u) => Boolean(u.hostel_id));
+  const hostelByIdMap = new Map(db.hostels.map((h) => [h.id, h]));
+  // Deduplicate: Pending Users only lists users in already-approved directory hostels
+  const pendingUsers = getUsers({ status: 'pending' }).filter((u) => {
+    if (!u.hostel_id) return false;
+    const h = hostelByIdMap.get(u.hostel_id);
+    return Boolean(h && h.status === 'approved' && (h.location_scope || 'directory') === 'directory');
+  });
   const pendingHostels = getHostels({ status: 'pending' });
+  const stayGroups = getStayGroups();
+  const groupMemberships = getGroupMemberships();
+  const pendingGroups = stayGroups.filter((g) => g.status === 'pending');
+  const pendingJoinRequests = getGroupJoinRequests({ status: 'pending' });
   const allDeletionRequests = getDeletionRequests();
   const pendingDeletionRequests = allDeletionRequests.filter((r) => r.status === 'pending');
   const completedDeletionRequests = allDeletionRequests.filter((r) => r.status === 'completed');
@@ -196,6 +220,7 @@ export function AdminPortal() {
   const navItems = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'hostels', label: 'Hostels', icon: Building2 },
+    { id: 'groups', label: 'Groups', icon: Home },
     {
       id: 'approvals',
       label: 'Approvals',
@@ -274,6 +299,15 @@ export function AdminPortal() {
     }
   };
 
+  const handleMarkLocationReviewed = async (hostel) => {
+    try {
+      await markLocationReviewed(hostel.id, adminSession.email);
+      showToast(`Location reviewed: ${hostel.name}`, { type: 'success' });
+    } catch (err) {
+      showToast(err?.message || 'Failed to mark location reviewed.', { type: 'error' });
+    }
+  };
+
   const handleApproveHostel = async (hostel) => {
     try {
       const { approvedUsersCount } = await approveHostel(hostel.id);
@@ -286,13 +320,84 @@ export function AdminPortal() {
     }
   };
 
-  const handleRejectHostel = async (hostel) => {
+  const handleRejectHostel = async (hostel, reason = '') => {
     try {
-      await rejectHostel(hostel.id);
+      await rejectHostel(hostel.id, reason);
       showToast(`Rejected new place request: ${hostel.name}`, { type: 'amber' });
     } catch (err) {
       showToast(err?.message || 'Failed to reject hostel.', { type: 'error' });
     }
+  };
+
+  const handleApproveGroup = async (group) => {
+    try {
+      const res = await approveGroupRequest(group.id);
+      const code = res?.group?.group_code || '';
+      showToast(
+        `Approved "${group.group_name}"${code ? ` — Group ID: ${code}` : ''}!`,
+        { type: 'success', title: 'Group Approved' }
+      );
+    } catch (err) {
+      showToast(err?.message || 'Failed to approve group.', { type: 'error' });
+    }
+  };
+
+  const handleRejectGroup = async (group, reason) => {
+    try {
+      await rejectGroupRequest(group.id, reason);
+      showToast(`Rejected group request: ${group.group_name}`, { type: 'amber' });
+    } catch (err) {
+      showToast(err?.message || 'Failed to reject group.', { type: 'error' });
+    }
+  };
+
+  const handleApproveJoinRequest = async (req) => {
+    try {
+      await approveGroupJoinRequest(req.id);
+      showToast('Approved group join request and assigned shared location!', {
+        type: 'success',
+        title: 'Member Added',
+      });
+    } catch (err) {
+      showToast(err?.message || 'Failed to approve join request.', { type: 'error' });
+    }
+  };
+
+  const handleRejectJoinRequest = async (req, reason) => {
+    try {
+      await rejectGroupJoinRequest(req.id, reason);
+      showToast('Rejected group join request', { type: 'amber' });
+    } catch (err) {
+      showToast(err?.message || 'Failed to reject join request.', { type: 'error' });
+    }
+  };
+
+  const handleSuspendGroup = async (group, reason) => {
+    await runAction(
+      () => suspendGroup(group.id, reason),
+      `Suspended group "${group.group_name}". Deliveries and joins paused.`
+    );
+  };
+
+  const handleReinstateGroup = async (group) => {
+    await runAction(
+      () => reinstateGroup(group.id),
+      `Reinstated group "${group.group_name}".`
+    );
+  };
+
+  const handleRemoveGroupMember = async (group, userId) => {
+    await runAction(
+      () => removeGroupMember(group.id, userId),
+      `Removed member from "${group.group_name}".`
+    );
+  };
+
+  const handleTransferGroupLeadership = async (group, newLeaderUserId) => {
+    await runAction(
+      () => transferGroupLeadership(group.id, newLeaderUserId),
+      `Transferred leadership for "${group.group_name}".`
+    );
   };
 
   const handleApproveAndPurgeDeletion = async (reqItem) => {
@@ -417,13 +522,19 @@ export function AdminPortal() {
           onSetDispatchStatus={handleSetDispatchStatus}
           onMarkAllReady={handleMarkAllReady}
           onOpenApprovals={() => {
-            setApprovalsSubTab(
-              pendingUsers.length === 0 &&
-                pendingHostels.length === 0 &&
-                pendingDeletionRequests.length > 0
-                ? 'deletions'
-                : null
-            );
+            const nextSub =
+              pendingUsers.length > 0
+                ? 'users'
+                : pendingHostels.length > 0
+                  ? 'places'
+                  : pendingGroups.length > 0
+                    ? 'groups'
+                    : pendingJoinRequests.length > 0
+                      ? 'joins'
+                      : pendingDeletionRequests.length > 0
+                        ? 'deletions'
+                        : 'users';
+            setApprovalsSubTab(nextSub);
             setActiveTab('approvals');
           }}
           onNotify={(msg, type = 'success') => showToast(msg, { type })}
@@ -457,12 +568,29 @@ export function AdminPortal() {
         />
       )}
 
+      {activeTab === 'groups' && (
+        <AdminGroupsTab
+          stayGroups={stayGroups}
+          groupMemberships={groupMemberships}
+          allHostels={db.hostels}
+          allUsers={db.users}
+          onSuspendGroup={handleSuspendGroup}
+          onReinstateGroup={handleReinstateGroup}
+          onRemoveMember={handleRemoveGroupMember}
+          onTransferLeadership={handleTransferGroupLeadership}
+          onNotify={(msg, type = 'success') => showToast(msg, { type })}
+        />
+      )}
+
       {activeTab === 'approvals' && (
         <AdminApprovalsTab
           pendingUsers={pendingUsers}
           pendingHostels={pendingHostels}
+          pendingGroups={pendingGroups}
+          pendingJoinRequests={pendingJoinRequests}
           pendingDeletionRequests={pendingDeletionRequests}
           completedDeletionRequests={completedDeletionRequests}
+          stayGroups={stayGroups}
           allHostels={db.hostels}
           allUsers={db.users}
           requestedSubTab={approvalsSubTab}
@@ -470,8 +598,13 @@ export function AdminPortal() {
           onApproveUser={handleApproveUser}
           onBulkApproveUsers={handleBulkApproveUsers}
           onRejectUser={handleRejectUser}
+          onMarkLocationReviewed={handleMarkLocationReviewed}
           onApproveHostel={handleApproveHostel}
           onRejectHostel={handleRejectHostel}
+          onApproveGroup={handleApproveGroup}
+          onRejectGroup={handleRejectGroup}
+          onApproveJoinRequest={handleApproveJoinRequest}
+          onRejectJoinRequest={handleRejectJoinRequest}
           onApproveAndPurgeDeletion={handleApproveAndPurgeDeletion}
           onDismissDeletionRequest={handleDismissDeletionRequest}
         />
