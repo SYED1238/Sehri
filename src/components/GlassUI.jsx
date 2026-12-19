@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Megaphone, X } from 'lucide-react';
 
 export function GoogleLogoIcon({ className = 'h-5 w-5 shrink-0' }) {
@@ -34,6 +34,7 @@ const BADGE_STYLES = {
   preparing: 'border-[#DFD5C5] bg-[#EDE5D8] text-[#5C544D]',
   rejected: 'border-[#E66B50]/45 bg-[#FCEAE6] text-[#9E3520]',
   suspended: 'border-[#DC2626]/40 bg-[#FEF2F2] text-[#991B1B]',
+  revoked: 'border-[#DC2626]/45 bg-[#FEF2F2] text-[#991B1B]',
   student: 'border-[#DFD5C5] bg-[#FAF7F1] text-[#24211E]',
   guide: 'border-[#E66B50]/35 bg-[#FFF2EE] text-[#B64D36]',
 };
@@ -48,6 +49,7 @@ const BADGE_LABELS = {
   preparing: 'Preparing',
   rejected: 'Not Approved',
   suspended: 'Suspended',
+  revoked: 'Revoked',
   student: 'Student',
   guide: 'Guide',
 };
@@ -79,54 +81,75 @@ export function StatusBadge({ status, label, className = '' }) {
 export function MobileBottomNav({ items, activeId, onChange }) {
   const compact = items.length > 5;
   const scrollable = items.length > 6;
+  const activeBtnRef = useRef(null);
+
+  useEffect(() => {
+    if (scrollable && activeBtnRef.current) {
+      activeBtnRef.current.scrollIntoView?.({
+        behavior: 'smooth',
+        block: 'nearest',
+        inline: 'center',
+      });
+    }
+  }, [activeId, scrollable]);
+
   return (
     <nav
       aria-label="Portal sections"
       className="no-print fixed right-3 bottom-3 left-3 z-40 sm:hidden pb-safe"
     >
-      <div
-        className={`mx-auto flex items-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md ${
-          scrollable
-            ? 'max-w-lg justify-start gap-0.5 overflow-x-auto p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
-            : compact
-              ? 'max-w-lg justify-around gap-0.5 p-1'
-              : 'max-w-md justify-around gap-1 p-1.5'
-        }`}
-      >
-        {items.map((item) => {
-          const Icon = item.icon;
-          const active = item.id === activeId;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onChange(item.id)}
-              className={`relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full py-1 font-bold transition-all duration-200 ${
-                scrollable
-                  ? 'min-w-[58px] shrink-0 px-1.5 text-[9.5px]'
-                  : compact
-                    ? 'min-w-0 flex-1 px-1 text-[9.5px]'
-                    : 'min-w-0 flex-1 px-2 text-[11px]'
-              } ${
-                active
-                  ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_20px_-10px_rgba(25,24,23,0.55)]'
-                  : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
-              }`}
-            >
-              <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#F3B34F]' : ''}`} />
-              <span className="max-w-full truncate">{item.label}</span>
-              {item.badge > 0 ? (
-                <span
-                  className={`absolute top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E66B50] px-1 text-[10px] font-extrabold text-[#FAF7F1] ${
-                    compact ? 'right-1' : 'right-2.5'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
+      <div className="relative mx-auto max-w-lg">
+        <div
+          className={`flex items-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 shadow-[0_18px_40px_-14px_rgba(25,24,23,0.28)] backdrop-blur-md ${
+            scrollable
+              ? 'justify-start gap-0.5 overflow-x-auto p-1 pr-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+              : compact
+                ? 'justify-around gap-0.5 p-1'
+                : 'mx-auto max-w-md justify-around gap-1 p-1.5'
+          }`}
+        >
+          {items.map((item) => {
+            const Icon = item.icon;
+            const active = item.id === activeId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                ref={active && scrollable ? activeBtnRef : undefined}
+                onClick={() => onChange(item.id)}
+                className={`relative flex min-h-[46px] flex-col items-center justify-center gap-0.5 rounded-full py-1 font-bold transition-all duration-200 ${
+                  scrollable
+                    ? 'min-w-[60px] shrink-0 px-1.5 text-[9.5px]'
+                    : compact
+                      ? 'min-w-0 flex-1 px-1 text-[9.5px]'
+                      : 'min-w-0 flex-1 px-2 text-[11px]'
+                } ${
+                  active
+                    ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_20px_-10px_rgba(25,24,23,0.55)]'
+                    : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
+                }`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#F3B34F]' : ''}`} />
+                <span className="max-w-full truncate">{item.label}</span>
+                {item.badge > 0 ? (
+                  <span
+                    className={`absolute top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E66B50] px-1 text-[10px] font-extrabold text-[#FAF7F1] ${
+                      compact ? 'right-1' : 'right-2.5'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        {scrollable ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-px right-px bottom-px w-8 rounded-r-full bg-gradient-to-l from-[#FAF7F1] via-[#FAF7F1]/80 to-transparent"
+          />
+        ) : null}
       </div>
     </nav>
   );

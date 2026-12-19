@@ -218,7 +218,6 @@ export function AdminPortal() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await refreshAdminAccessState();
       await manualRefreshData();
       if (canViewDashboard) {
         await ensureAdminDayLoaded(selectedDay);

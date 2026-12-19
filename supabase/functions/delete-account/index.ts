@@ -50,8 +50,11 @@ Deno.serve(async (req) => {
     error: callerErr,
   } = await callerClient.auth.getUser();
 
+  if (callerErr || !caller) {
+    return jsonResponse({ error: 'Invalid, expired, or suspended session.' }, 401);
+  }
   const callerBanned = Boolean(caller.banned_until && new Date(caller.banned_until) > new Date());
-  if (callerErr || !caller || callerBanned) {
+  if (callerBanned) {
     return jsonResponse({ error: 'Invalid, expired, or suspended session.' }, 401);
   }
 

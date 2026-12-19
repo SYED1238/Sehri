@@ -227,7 +227,7 @@ export function AdminApprovalsTab({
   return (
     <div className="space-y-4">
       <div className="glass-card rounded-[26px] p-4 sm:p-5">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-3">
           <div>
             <h2 className="font-display text-base font-extrabold text-[#191817] sm:text-lg">
               Approvals Queue
@@ -238,7 +238,7 @@ export function AdminApprovalsTab({
             </p>
           </div>
 
-          <div className="flex w-full gap-1 overflow-x-auto rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:w-auto">
+          <div className="flex w-full flex-wrap gap-1.5 rounded-[22px] border border-[#DFD5C5] bg-[#F5F0E7] p-1.5">
             {subTabs.map(({ id, shortLabel, label, icon: Icon, count, badgeClass }) => {
               const active = subTab === id;
               return (

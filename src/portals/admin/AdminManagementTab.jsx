@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -129,6 +129,12 @@ export function AdminManagementTab({
     String(masterOverview?.invite_expiry_hours || 168)
   );
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (masterOverview?.invite_expiry_hours !== undefined && masterOverview?.invite_expiry_hours !== null) {
+      setExpiryHoursInput(String(masterOverview.invite_expiry_hours));
+    }
+  }, [masterOverview?.invite_expiry_hours]);
 
   const isPrimaryCaller = canAppointOrRemoveMasterAdmin(accessState);
   const slots = masterOverview?.slots || [];
@@ -318,7 +324,7 @@ export function AdminManagementTab({
       <section className="glass-card rounded-[28px] p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#191817] text-[#F3B34F]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#191817] text-[#F3B34F]">
               <Crown className="h-5 w-5" />
             </div>
             <div>

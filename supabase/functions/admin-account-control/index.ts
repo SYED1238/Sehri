@@ -49,8 +49,11 @@ Deno.serve(async (req) => {
     error: callerErr,
   } = await callerClient.auth.getUser();
 
+  if (callerErr || !caller || !caller.email_confirmed_at) {
+    return jsonResponse({ error: 'Invalid, unverified, or suspended session.' }, 401);
+  }
   const callerBanned = Boolean(caller.banned_until && new Date(caller.banned_until) > new Date());
-  if (callerErr || !caller || !caller.email_confirmed_at || callerBanned) {
+  if (callerBanned) {
     return jsonResponse({ error: 'Invalid, unverified, or suspended session.' }, 401);
   }
 
