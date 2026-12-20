@@ -212,7 +212,18 @@ function cleanOAuthQueryParams() {
   if (typeof window === 'undefined') return;
   try {
     const url = new URL(window.location.href);
-    const authParams = ['code', 'state', 'error', 'error_code', 'error_description', 'sb_flow_id'];
+    const authParams = [
+      'code',
+      'state',
+      'error',
+      'error_code',
+      'error_description',
+      'sb_flow_id',
+      'id_token',
+      'token_hash',
+      'token',
+      'type',
+    ];
     let changed = false;
     for (const key of authParams) {
       if (url.searchParams.has(key)) {
@@ -224,7 +235,7 @@ function cleanOAuthQueryParams() {
       url.searchParams.set('app', 'android');
       changed = true;
     }
-    if (url.hash && /(access_token|refresh_token|error)=/.test(url.hash)) {
+    if (url.hash && /(access_token|refresh_token|id_token|token_hash|error)=/.test(url.hash)) {
       url.hash = '';
       changed = true;
     }
@@ -937,6 +948,7 @@ export async function deleteMyAccount(userId) {
     userId || (auth.recipientSession?.email ? getUserByEmail(auth.recipientSession.email)?.id : null);
 
   let authIdentityDeleted = false;
+  let retainedForActiveAdmin = false;
   if (supabase && isUsingLiveSupabase()) {
     // Attempt server-side Edge Function first (purges DB rows + auth.users record)
     const { data: fnData, error: fnError } = await supabase.functions.invoke('delete-account', {
@@ -944,16 +956,20 @@ export async function deleteMyAccount(userId) {
     });
     if (!fnError && fnData?.ok) {
       authIdentityDeleted = Boolean(fnData.auth_deleted);
+      retainedForActiveAdmin = Boolean(fnData.retained_for_active_admin);
+    } else if (!fnError && fnData && fnData.ok === false) {
+      throw new Error(fnData.error || 'Unable to delete account right now.');
     } else {
       const fnMsg = String(fnError?.message || '');
       const notDeployed =
-        /not found|404|failed to send|network/i.test(fnMsg) ||
-        fnError?.context?.status === 404;
-      if (!notDeployed && fnError) {
-        throw new Error(fnError.message || 'Unable to delete account right now.');
+        fnError?.context?.status === 404 ||
+        /\b404\b|requested function was not found|function.*not found/i.test(fnMsg);
+      if (!notDeployed) {
+        throw new Error(fnError?.message || 'Unable to delete account right now.');
       }
-      // Fall back to DB RPC (purges public.users, overrides, and hostel link)
-      await deleteUserAndData(targetUserId || '__self__');
+      // Fall back to DB RPC only when the Edge Function is explicitly not deployed (404)
+      const rpcRes = await deleteUserAndData(targetUserId || '__self__');
+      retainedForActiveAdmin = Boolean(rpcRes?.has_active_admin);
     }
   } else if (targetUserId) {
     await deleteUserAndData(targetUserId);
@@ -990,7 +1006,12 @@ export async function deleteMyAccount(userId) {
     oauthError: null,
   });
 
-  return { ok: true, deletedUserId: targetUserId || null, authIdentityDeleted };
+  return {
+    ok: true,
+    deletedUserId: targetUserId || null,
+    authIdentityDeleted,
+    retainedForActiveAdmin,
+  };
 }
 
 // ============================================================================

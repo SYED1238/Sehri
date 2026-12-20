@@ -214,11 +214,27 @@ export function PrivacyPolicyPage() {
             FoodBliz
           </p>
           <p>
+            <strong>Support Email:</strong>{' '}
+            <a
+              href="mailto:syedhamza1238@gmail.com"
+              className="font-bold text-[#E66B50] underline"
+            >
+              syedhamza1238@gmail.com
+            </a>{' '}
+            &nbsp;•&nbsp; <strong>Support Phone:</strong>{' '}
+            <a
+              href="tel:+917676753683"
+              className="font-bold text-[#E66B50] underline tabular-nums"
+            >
+              +91 76767 53683
+            </a>
+          </p>
+          <p>
             For privacy or data deletion inquiries, please use our{' '}
             <Link to="/delete-account" className="font-bold text-[#E66B50] underline">
               Account Deletion Request Form
             </Link>{' '}
-            or contact your Markaz Sehri Coordinator.
+            or reach out using the support email or phone number above.
           </p>
         </div>
       </section>

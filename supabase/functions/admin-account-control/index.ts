@@ -1,28 +1,43 @@
 // Supabase Edge Function: admin-account-control
-// Server-side Supabase Auth ban/unban & session revocation for Master Admin revocation actions.
+// Server-side Supabase Auth ban/unban & global session revocation for Master Admin revocation actions.
 // Never exposes SUPABASE_SERVICE_ROLE_KEY to the browser.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const ALLOWED_ORIGINS = new Set([
+  'https://sehri.foodbliz.in',
+  'http://localhost:5175',
+  'http://127.0.0.1:5175',
+]);
 
-function jsonResponse(body: Record<string, unknown>, status = 200) {
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin') ?? '';
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+  if (ALLOWED_ORIGINS.has(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  } else if (!origin) {
+    headers['Access-Control-Allow-Origin'] = 'https://sehri.foodbliz.in';
+  }
+  return headers;
+}
+
+function jsonResponse(req: Request, body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...getCorsHeaders(req), 'Content-Type': 'application/json' },
   });
 }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: CORS_HEADERS });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse(req, { error: 'Method not allowed' }, 405);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
@@ -31,10 +46,10 @@ Deno.serve(async (req) => {
   const authHeader = req.headers.get('Authorization') ?? '';
 
   if (!supabaseUrl || !anonKey || !serviceRoleKey) {
-    return jsonResponse({ error: 'Function environment is not configured.' }, 500);
+    return jsonResponse(req, { error: 'Function environment is not configured.' }, 500);
   }
   if (!authHeader.startsWith('Bearer ')) {
-    return jsonResponse({ error: 'Missing Authorization bearer token.' }, 401);
+    return jsonResponse(req, { error: 'Missing Authorization bearer token.' }, 401);
   }
 
   const callerClient = createClient(supabaseUrl, anonKey, {
@@ -50,18 +65,17 @@ Deno.serve(async (req) => {
   } = await callerClient.auth.getUser();
 
   if (callerErr || !caller || !caller.email_confirmed_at) {
-    return jsonResponse({ error: 'Invalid, unverified, or suspended session.' }, 401);
+    return jsonResponse(req, { error: 'Invalid, unverified, or suspended session.' }, 401);
   }
   const callerBanned = Boolean(caller.banned_until && new Date(caller.banned_until) > new Date());
   if (callerBanned) {
-    return jsonResponse({ error: 'Invalid, unverified, or suspended session.' }, 401);
+    return jsonResponse(req, { error: 'Invalid, unverified, or suspended session.' }, 401);
   }
 
   let body: {
     action?: 'revoke_auth' | 'reinstate_auth';
     targetType?: 'normal_admin' | 'rider' | 'student';
     targetId?: string;
-    targetAuthUserId?: string;
   } = {};
   try {
     body = await req.json();
@@ -74,10 +88,10 @@ Deno.serve(async (req) => {
   const targetId = String(body.targetId ?? '').trim();
 
   if (!action || !['revoke_auth', 'reinstate_auth'].includes(action)) {
-    return jsonResponse({ error: 'Unsupported action.' }, 400);
+    return jsonResponse(req, { error: 'Unsupported action.' }, 400);
   }
   if (!targetType || !['normal_admin', 'rider', 'student'].includes(targetType) || !targetId) {
-    return jsonResponse({ error: 'Target type and target ID are required.' }, 400);
+    return jsonResponse(req, { error: 'Target type and target ID are required.' }, 400);
   }
 
   // Strictly verify caller holds an active Master Admin appointment
@@ -100,7 +114,7 @@ Deno.serve(async (req) => {
       action: 'unauthorized_auth_control_attempt',
       reason: `Non-Master Admin attempted ${action} on ${targetType}:${targetId}.`,
     });
-    return jsonResponse({ error: 'Master Admin authorization required.' }, 403);
+    return jsonResponse(req, { error: 'Master Admin authorization required.' }, 403);
   }
 
   const actorRole = masterRow.is_primary ? 'primary_master_admin' : 'master_admin';
@@ -140,7 +154,7 @@ Deno.serve(async (req) => {
   }
 
   if (!targetAuthUserId) {
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: true,
       auth_updated: false,
       reason: 'Target has no linked Supabase Auth user ID.',
@@ -155,7 +169,7 @@ Deno.serve(async (req) => {
     .maybeSingle();
 
   if (targetMaster) {
-    return jsonResponse({
+    return jsonResponse(req, {
       ok: true,
       auth_updated: false,
       reason: 'Target holds an active Master Admin position; auth session preserved.',
@@ -164,7 +178,7 @@ Deno.serve(async (req) => {
 
   if (action === 'revoke_auth') {
     if (targetStatus !== 'revoked' && targetStatus !== 'suspended') {
-      return jsonResponse({ error: 'Target account must be revoked in DB before auth ban.' }, 409);
+      return jsonResponse(req, { error: 'Target account must be revoked in DB before auth ban.' }, 409);
     }
 
     // Check whether target holds another active approved role so we don't break unrelated roles
@@ -196,7 +210,7 @@ Deno.serve(async (req) => {
     ]);
 
     if (otherAdmin || otherRider || otherStudent) {
-      return jsonResponse({
+      return jsonResponse(req, {
         ok: true,
         auth_updated: false,
         has_other_active_role: true,
@@ -208,6 +222,7 @@ Deno.serve(async (req) => {
       ban_duration: '876600h', // ~100 years until explicitly reinstated
     });
     if (banErr) {
+      console.error('auth ban failed:', banErr.message);
       await adminClient.from('admin_audit_logs').insert({
         actor_user_id: caller.id,
         actor_email: callerEmail,
@@ -219,7 +234,19 @@ Deno.serve(async (req) => {
         action: 'auth_revocation_failed',
         reason: banErr.message.slice(0, 500),
       });
-      return jsonResponse({ error: banErr.message }, 500);
+      return jsonResponse(req, { error: 'Failed to ban authentication account.' }, 500);
+    }
+
+    let sessionsRevoked = false;
+    try {
+      const { error: signOutErr } = await adminClient.auth.admin.signOut(targetAuthUserId, 'global');
+      if (signOutErr) {
+        console.error('global signOut warning:', signOutErr.message);
+      } else {
+        sessionsRevoked = true;
+      }
+    } catch (e) {
+      console.error('global signOut threw:', e);
     }
 
     await adminClient.from('admin_audit_logs').insert({
@@ -231,23 +258,24 @@ Deno.serve(async (req) => {
       target_user_id: targetAuthUserId,
       target_email: targetEmail,
       action: 'auth_session_banned',
-      new_state: { banned: true, target_type: targetType },
+      new_state: { banned: true, sessions_revoked: sessionsRevoked, target_type: targetType },
       reason: 'Supabase Auth account banned after Master Admin revocation.',
     });
 
-    return jsonResponse({ ok: true, auth_updated: true, banned: true });
+    return jsonResponse(req, { ok: true, auth_updated: true, banned: true, sessions_revoked: sessionsRevoked });
   }
 
   // Reinstate auth (unban)
   if (targetStatus !== 'approved') {
-    return jsonResponse({ error: 'Target account must be reinstated in DB first.' }, 409);
+    return jsonResponse(req, { error: 'Target account must be reinstated in DB first.' }, 409);
   }
 
   const { error: unbanErr } = await adminClient.auth.admin.updateUserById(targetAuthUserId, {
     ban_duration: 'none',
   });
   if (unbanErr) {
-    return jsonResponse({ error: unbanErr.message }, 500);
+    console.error('auth unban failed:', unbanErr.message);
+    return jsonResponse(req, { error: 'Failed to reinstate authentication account.' }, 500);
   }
 
   await adminClient.from('admin_audit_logs').insert({
@@ -263,5 +291,5 @@ Deno.serve(async (req) => {
     reason: 'Supabase Auth account unbanned after Master Admin reinstatement.',
   });
 
-  return jsonResponse({ ok: true, auth_updated: true, banned: false });
+  return jsonResponse(req, { ok: true, auth_updated: true, banned: false });
 });

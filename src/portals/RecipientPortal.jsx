@@ -85,6 +85,29 @@ import { HostelSelectionForm } from './recipient/HostelSelectionForm';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
 
+function RiderChipAvatar({ src, name }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={name || 'Assigned rider'}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="h-9 w-9 shrink-0 rounded-full border border-white/25 object-cover"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E66B50] font-display text-xs font-extrabold text-[#FAF7F1]"
+    >
+      {String(name || 'R').trim().charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
 function OnboardingAccountBar({ email, onSignOut }) {
   return (
     <div className="flex items-center justify-between gap-2 px-1">
@@ -996,7 +1019,24 @@ export function RecipientPortal() {
             <p className="font-bold text-[#191817]">Need help from Markaz Coordinator?</p>
             <p className="flex items-center gap-2 text-[#5C544D]">
               <Phone className="h-3.5 w-3.5 text-[#E66B50]" />
-              <span>Markaz Sehri Helpline: +91 80 4123 7860</span>
+              <span>
+                Markaz Sehri Helpline:{' '}
+                <a
+                  href="tel:+917676753683"
+                  className="font-bold text-[#191817] underline tabular-nums"
+                >
+                  +91 76767 53683
+                </a>
+              </span>
+            </p>
+            <p className="text-[#5C544D]">
+              Email:{' '}
+              <a
+                href="mailto:syedhamza1238@gmail.com"
+                className="font-bold text-[#E66B50] underline"
+              >
+                syedhamza1238@gmail.com
+              </a>
             </p>
           </div>
 
@@ -1209,9 +1249,11 @@ export function RecipientPortal() {
               </p>
               <p className="mt-1 font-display text-base font-extrabold text-[#191817]">
                 {userAvailableToday
-                  ? userRecord.role === 'guide' && todayEffectiveCount !== userRecord.people_count
-                    ? `Marked ON (${todayEffectiveCount} of ${userRecord.people_count} meals)`
-                    : 'Marked ON (Receiving Sehri)'
+                  ? userRecord.role === 'guide' && todayEffectiveCount === 0
+                    ? 'Marked OFF (0 meals requested)'
+                    : userRecord.role === 'guide' && todayEffectiveCount !== userRecord.people_count
+                      ? `Marked ON (${todayEffectiveCount} of ${userRecord.people_count} meals)`
+                      : 'Marked ON (Receiving Sehri)'
                   : 'Marked OFF (Skipped Today)'}
               </p>
             </div>
@@ -1308,28 +1350,19 @@ export function RecipientPortal() {
             {assignedRider ? (
               <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[16px] border border-white/15 bg-white/10 p-3">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  {assignedRider.profile_photo_url ? (
-                    <img
-                      src={assignedRider.profile_photo_url}
-                      alt={assignedRider.full_name}
-                      referrerPolicy="no-referrer"
-                      className="h-9 w-9 shrink-0 rounded-full border border-white/25 object-cover"
-                    />
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E66B50] font-display text-xs font-extrabold text-[#FAF7F1]"
-                    >
-                      {String(assignedRider.full_name || 'R').trim().charAt(0).toUpperCase()}
-                    </span>
-                  )}
+                  <RiderChipAvatar
+                    src={assignedRider.profile_photo_url}
+                    name={assignedRider.full_name}
+                  />
                   <div className="min-w-0">
                     <p className="truncate text-xs font-extrabold text-[#FAF7F1]">
                       {assignedRider.full_name}
                     </p>
-                    <p className="text-[11px] font-semibold text-[#FAF7F1]/80 tabular-nums">
-                      {assignedRider.mobile_number}
-                    </p>
+                    {assignedRider.mobile_number ? (
+                      <p className="text-[11px] font-semibold text-[#FAF7F1]/80 tabular-nums">
+                        {assignedRider.mobile_number}
+                      </p>
+                    ) : null}
                   </div>
                 </div>
 

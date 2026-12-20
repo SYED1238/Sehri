@@ -80,17 +80,34 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
   } = row;
   const trackRef = useRef(null);
   const startXRef = useRef(null);
+  const dragXRef = useRef(0);
   const maxSlideRef = useRef(160);
+  const draggingRef = useRef(false);
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
 
   const canSwipe = isInteractive && !busy;
 
+  const resetDrag = () => {
+    draggingRef.current = false;
+    setDragging(false);
+    startXRef.current = null;
+    dragXRef.current = 0;
+    setDragX(0);
+  };
+
+  const getThreshold = () =>
+    Math.min(maxSlideRef.current, Math.max(80, Math.round(maxSlideRef.current * 0.72)));
+
   const handlePointerDown = (e) => {
     if (!canSwipe) return;
+    if (e.button !== undefined && e.button !== 0) return;
     const rect = trackRef.current?.getBoundingClientRect();
-    maxSlideRef.current = Math.max(100, (rect?.width || 240) - 52);
+    // Account for 1px border on each side + 4px left/right inset + 40px thumb = 50px
+    maxSlideRef.current = Math.max(80, Math.floor((rect?.width || 240) - 50));
     startXRef.current = e.clientX;
+    dragXRef.current = 0;
+    draggingRef.current = true;
     setDragging(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -100,24 +117,32 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
   };
 
   const handlePointerMove = (e) => {
-    if (!dragging || startXRef.current === null) return;
+    if (!draggingRef.current || startXRef.current === null) return;
     const delta = Math.max(0, Math.min(maxSlideRef.current, e.clientX - startXRef.current));
+    dragXRef.current = delta;
     setDragX(delta);
   };
 
-  const finishDrag = () => {
-    if (!dragging) return;
-    const threshold = Math.max(96, maxSlideRef.current * 0.72);
-    const shouldTrigger = canSwipe && dragX >= threshold;
-    setDragging(false);
-    startXRef.current = null;
-    setDragX(0);
+  const handlePointerUp = (e) => {
+    if (!draggingRef.current) return;
+    const finalX =
+      startXRef.current !== null && typeof e?.clientX === 'number'
+        ? Math.max(0, Math.min(maxSlideRef.current, e.clientX - startXRef.current))
+        : dragXRef.current;
+    const shouldTrigger = canSwipe && finalX >= getThreshold();
+    resetDrag();
     if (shouldTrigger) {
       void onSendReady(hostel.id, hostel.name, packagesToPack);
     }
   };
 
+  const handlePointerCancel = () => {
+    if (!draggingRef.current) return;
+    resetDrag();
+  };
+
   const pct = maxSlideRef.current > 0 ? Math.min(100, Math.round((dragX / maxSlideRef.current) * 100)) : 0;
+  const thresholdReached = dragging && dragX >= getThreshold();
 
   return (
     <article
@@ -188,30 +213,36 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
           {/* Touch-friendly Swipe to Ready track */}
           <div
             ref={trackRef}
-            className={`relative flex h-11 flex-1 touch-pan-y select-none items-center overflow-hidden rounded-full border border-[#DFD5C5] bg-[#EDE5D8] sm:hidden ${
+            className={`relative flex h-12 w-full shrink-0 touch-pan-y select-none items-center overflow-hidden rounded-full border border-[#DFD5C5] bg-[#EDE5D8] sm:hidden ${
               busy ? 'opacity-60' : ''
             }`}
             aria-hidden="true"
           >
             <div
-              className="pointer-events-none absolute inset-y-0 left-0 bg-[#E66B50]/25 transition-all"
-              style={{ width: `${Math.max(12, pct)}%` }}
+              style={{
+                width: dragX > 0 ? `${dragX + 44}px` : '0px',
+                transition: dragging ? 'none' : 'width 220ms cubic-bezier(0.22,1,0.36,1)',
+              }}
+              className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-[#E66B50]/25"
             />
-            <span className="pointer-events-none w-full pl-12 pr-4 text-center text-[11px] font-extrabold tracking-[0.04em] text-[#5C544D] uppercase">
-              {busy ? 'Sending...' : 'Swipe right → Ready'}
+            <span
+              style={{ opacity: dragging ? Math.max(0.15, 1 - pct / 90) : 1 }}
+              className="pointer-events-none w-full pl-12 pr-4 text-center text-[11px] font-extrabold tracking-[0.04em] text-[#5C544D] uppercase transition-opacity"
+            >
+              {busy ? 'Sending...' : thresholdReached ? 'Release → Ready' : 'Swipe right → Ready'}
             </span>
             <button
               type="button"
               tabIndex={-1}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
-              onPointerUp={finishDrag}
-              onPointerCancel={finishDrag}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
               style={{
                 transform: `translateX(${dragX}px)`,
                 transition: dragging ? 'none' : 'transform 220ms cubic-bezier(0.22,1,0.36,1)',
               }}
-              className="absolute left-1 flex h-9 w-9 cursor-grab items-center justify-center rounded-full bg-[#E66B50] text-[#FAF7F1] shadow-sm active:cursor-grabbing"
+              className="absolute top-1/2 left-1 -mt-5 flex h-10 w-10 cursor-grab touch-none items-center justify-center rounded-full bg-[#E66B50] text-[#FAF7F1] shadow-sm active:cursor-grabbing"
             >
               {busy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

@@ -11,7 +11,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { GlassModal, GoogleLogoIcon } from '../../components/GlassUI';
-import { getSupabaseConfig } from '../../lib/supabaseClient';
+import { getSupabaseConfig, isSupabaseConfigured } from '../../lib/supabaseClient';
 
 const DEMO_ACCOUNTS = [
   {
@@ -54,6 +54,10 @@ export function GoogleSignInModal({
 
   const { projectRef } = getSupabaseConfig();
   const googleReady = Boolean(backend?.schemaReady && backend?.googleOAuthEnabled);
+  const demoModeAllowed =
+    !isSupabaseConfigured() ||
+    String(import.meta.env?.VITE_ENABLE_DEMO_MODE || '').trim() === 'true';
+  const showDevFallback = !googleReady && demoModeAllowed;
 
   const handleRealOAuth = async () => {
     setError('');
@@ -93,7 +97,7 @@ export function GoogleSignInModal({
       eyebrow="MARKAZ SEHRI SIGN IN"
       title="Access Your Recipient Account"
       subtitle={
-        googleReady
+        googleReady || !showDevFallback
           ? 'Sign in with your Google account via Supabase Auth.'
           : 'Sign in with Google OAuth or test immediately using local demo accounts.'
       }
@@ -115,7 +119,16 @@ export function GoogleSignInModal({
             <span>{oauthBusy ? 'Connecting to Google...' : 'Continue with Google (Live OAuth)'}</span>
           </button>
 
-          {!googleReady ? (
+          {!googleReady && !showDevFallback ? (
+            <div className="flex items-start gap-2 rounded-[16px] border border-[#F3B34F]/55 bg-[#F3B34F]/15 p-3 text-[11.5px] leading-snug text-[#5C544D]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5A12]" />
+              <p>
+                Google Sign-In is temporarily unavailable. Please try again in a few moments.
+              </p>
+            </div>
+          ) : null}
+
+          {showDevFallback ? (
             <div className="flex items-start gap-2 rounded-[16px] border border-[#F3B34F]/55 bg-[#F3B34F]/15 p-3 text-[11.5px] leading-snug text-[#5C544D]">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#8B5A12]" />
               <div className="space-y-1">
@@ -155,8 +168,8 @@ export function GoogleSignInModal({
           ) : null}
         </div>
 
-        {/* Local Demo Switcher (when Supabase SQL/Google isn't active yet) */}
-        {!googleReady ? (
+        {/* Local Demo Switcher (only when Supabase is unconfigured or demo mode is explicitly enabled) */}
+        {showDevFallback ? (
           <>
             <div className="rounded-[22px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5">
               <p className="mb-2.5 px-1 text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">

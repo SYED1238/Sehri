@@ -58,14 +58,19 @@ export function formatTime12h(hhmm) {
   return `${h12}:${String(m).padStart(2, '0')} ${period}`;
 }
 
+function getIstMinutes(now = new Date()) {
+  const nowIstDate = new Date(now.getTime() + 5.5 * 3600000);
+  return nowIstDate.getUTCHours() * 60 + nowIstDate.getUTCMinutes();
+}
+
 /**
- * Returns true if current local wall-clock time has reached or passed dailyCutoffTime.
+ * Returns true if current Asia/Kolkata (IST) wall-clock time has reached or passed dailyCutoffTime.
  */
 export function isPastDailyCutoff(dailyCutoffTime, now = new Date()) {
   const [hStr = '21', mStr = '00'] = String(dailyCutoffTime || '21:00').split(':');
   const cutoffMinutes = Number(hStr) * 60 + Number(mStr);
   if (Number.isNaN(cutoffMinutes)) return false;
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const currentMinutes = getIstMinutes(now);
   return currentMinutes >= cutoffMinutes;
 }
 
@@ -152,7 +157,7 @@ export function formatTimestampTime(isoTimestamp) {
 }
 
 /**
- * Compute remaining hours/minutes before today's daily cutoff deadline.
+ * Compute remaining hours/minutes before today's daily cutoff deadline (Asia/Kolkata / IST).
  */
 export function getTimeUntilCutoff(dailyCutoffTime, now = new Date()) {
   const [hStr = '21', mStr = '00'] = String(dailyCutoffTime || '21:00').split(':');
@@ -162,7 +167,7 @@ export function getTimeUntilCutoff(dailyCutoffTime, now = new Date()) {
     return { locked: false, totalMinutes: 0, label: 'Cutoff active' };
   }
   const cutoffMinutes = h * 60 + m;
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const currentMinutes = getIstMinutes(now);
   const diff = cutoffMinutes - currentMinutes;
   if (diff <= 0) {
     return {
@@ -312,8 +317,7 @@ export function getDeliveryWindowStatus(
 
   const todayIst = getIstDateString(now);
   const startMs = getIstHHMMTimestampMs(todayIst, start);
-  const nowIstDate = new Date(now.getTime() + 5.5 * 3600000);
-  const curMin = nowIstDate.getUTCHours() * 60 + nowIstDate.getUTCMinutes();
+  const curMin = getIstMinutes(now);
 
   let active = false;
   if (startMin === resetMin) {

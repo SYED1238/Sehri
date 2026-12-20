@@ -233,6 +233,29 @@ function RiderGoogleSignInGate({ backend, oauthError, onGoogleSignIn }) {
   );
 }
 
+function isAllowedRiderPhotoUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || trimmed.length > 1000) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (/^[a-z0-9-]+\.googleusercontent\.com$/.test(host)) return true;
+    if (
+      /^[a-z0-9-]+\.supabase\.co$/.test(host) &&
+      parsed.pathname.startsWith('/storage/v1/object/public/') &&
+      parsed.pathname.length > '/storage/v1/object/public/'.length
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function RiderRegistrationForm({ authUser, authMeta, onSubmit, onSignOut }) {
   const defaultName = authMeta?.google_name || authUser?.name || '';
   const defaultPhoto = authMeta?.google_avatar_url || authUser?.avatarUrl || '';
@@ -259,14 +282,11 @@ function RiderRegistrationForm({ authUser, authMeta, onSubmit, onSignOut }) {
       setError('Please enter a valid mobile number (e.g. 9876543210 or +919876543210).');
       return;
     }
-    if (cleanPhoto) {
-      try {
-        const parsed = new URL(cleanPhoto);
-        if (parsed.protocol !== 'https:') throw new Error('https');
-      } catch {
-        setError('Profile photo URL must start with https://');
-        return;
-      }
+    if (cleanPhoto && !isAllowedRiderPhotoUrl(cleanPhoto)) {
+      setError(
+        'Profile photo URL must be a trusted Google (googleusercontent.com) or Supabase public storage https:// URL.'
+      );
+      return;
     }
 
     setSubmitting(true);
@@ -396,7 +416,7 @@ function RiderRegistrationForm({ authUser, authMeta, onSubmit, onSignOut }) {
               type="url"
               value={profilePhotoUrl}
               onChange={(e) => setProfilePhotoUrl(e.target.value)}
-              placeholder="https://... (prefilled from Google when available)"
+              placeholder="https://lh3.googleusercontent.com/... (prefilled from Google)"
               className="fb-input text-xs font-medium"
             />
           </div>

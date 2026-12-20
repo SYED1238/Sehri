@@ -4181,7 +4181,9 @@ export async function submitDeletionRequest({ email, phone = '' }) {
       throw error;
     }
 
-    return data || { queued: true, status: 'pending' };
+    return data
+      ? { ...data, email: data.email || cleanEmail }
+      : { queued: true, status: 'pending', email: cleanEmail };
   }
 
   const db = readLocalDb();
@@ -4239,12 +4241,22 @@ export async function approveAndPurgeDeletionRequest(requestId, adminEmail = '')
       body: { mode: 'admin_request', requestId },
     });
     if (!fnErr && fnData?.ok) {
-      data = fnData.result;
+      data = fnData.result && typeof fnData.result === 'object'
+        ? {
+            ...fnData.result,
+            auth_deleted: Boolean(fnData.auth_deleted),
+            auth_deleted_count: Number(fnData.auth_deleted_count || 0),
+          }
+        : fnData.result;
+    } else if (!fnErr && fnData && fnData.ok === false) {
+      throw new Error(fnData.error || 'Unable to purge account.');
     } else {
       const fnMsg = String(fnErr?.message || '');
-      const notReachable = /not found|404|failed to send|network/i.test(fnMsg) || fnErr?.context?.status === 404;
-      if (fnErr && !notReachable) {
-        throw new Error(fnErr.message || 'Unable to purge account.');
+      const notDeployed =
+        fnErr?.context?.status === 404 ||
+        /\b404\b|requested function was not found|function.*not found/i.test(fnMsg);
+      if (!notDeployed) {
+        throw new Error(fnErr?.message || 'Unable to purge account.');
       }
       const rpcRes = await supabase.rpc('admin_complete_deletion_request', {
         p_request_id: requestId,
@@ -4256,11 +4268,15 @@ export async function approveAndPurgeDeletionRequest(requestId, adminEmail = '')
     if (!error) {
       const updatedReq = data?.request || null;
       const purgedUserId = data?.purged_user_id || null;
+      const purgedRiderId = data?.purged_rider_id || null;
       remoteCache = {
         ...remoteCache,
         users: purgedUserId
           ? remoteCache.users.filter((u) => u.id !== purgedUserId)
           : remoteCache.users,
+        rider_profiles: purgedRiderId
+          ? (remoteCache.rider_profiles || []).filter((r) => r.id !== purgedRiderId)
+          : remoteCache.rider_profiles,
         availability_overrides: purgedUserId
           ? remoteCache.availability_overrides.filter((o) => o.user_id !== purgedUserId)
           : remoteCache.availability_overrides,

@@ -541,11 +541,29 @@ export function AdminPortal() {
 
   const handleRevokeAccount = async ({ targetType, targetId, reason }) => {
     try {
-      await revokeAccount({ targetType, targetId, reason });
-      showToast('Account access revoked and recorded in audit log.', {
-        type: 'amber',
-        title: 'Account Revoked',
-      });
+      const res = await revokeAccount({ targetType, targetId, reason });
+      const notes = [];
+      if (Number(res?.released_dispatches_count) > 0) {
+        notes.push(`${res.released_dispatches_count} active dispatch(es) released`);
+      }
+      if (res?.removed_from_group) {
+        notes.push('removed from active group');
+      }
+      const noteSuffix = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+      if (res?.authControl?.ok === false && res.authControl.warning) {
+        showToast(
+          `Account revoked in database${noteSuffix}, but Auth session ban failed: ${res.authControl.warning}. Please retry or check Auth settings.`,
+          {
+            type: 'amber',
+            title: 'Partial Revocation — Action Needed',
+          }
+        );
+      } else {
+        showToast(`Account access revoked and recorded in audit log${noteSuffix}.`, {
+          type: 'amber',
+          title: 'Account Revoked',
+        });
+      }
       return true;
     } catch (err) {
       handleActionError(err, 'Failed to revoke account.');
@@ -555,11 +573,21 @@ export function AdminPortal() {
 
   const handleReinstateAccount = async ({ targetType, targetId, reason, permissions = null }) => {
     try {
-      await reinstateAccount({ targetType, targetId, reason, permissions });
-      showToast('Account reinstated and recorded in audit log.', {
-        type: 'success',
-        title: 'Account Reinstated',
-      });
+      const res = await reinstateAccount({ targetType, targetId, reason, permissions });
+      if (res?.authControl?.ok === false && res.authControl.warning) {
+        showToast(
+          `Account reinstated in database, but Auth unban failed: ${res.authControl.warning}. Please retry or unban in Auth settings.`,
+          {
+            type: 'amber',
+            title: 'Partial Reinstatement — Action Needed',
+          }
+        );
+      } else {
+        showToast('Account reinstated and recorded in audit log.', {
+          type: 'success',
+          title: 'Account Reinstated',
+        });
+      }
       return true;
     } catch (err) {
       handleActionError(err, 'Failed to reinstate account.');

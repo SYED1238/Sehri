@@ -201,9 +201,10 @@ export function DeleteAccountPage() {
                 Data Retained
               </p>
               <p className="mt-1 font-medium text-[#5C544D]">
-                <strong>None</strong> — zero personal information is retained. Only anonymized
-                aggregate hostel meal package totals from past completed dispatches (containing zero
-                names, emails, or phone numbers) remain in kitchen logistics summaries.
+                Your profile, rider record, and non-approved admin application are purged, and login
+                access is removed. Immutable security audit logs (with the deleted email address
+                omitted) and anonymized aggregate hostel meal totals from past completed dispatches
+                remain. Approved admin accounts must be revoked by a Master Admin before deletion.
               </p>
             </div>
 
@@ -252,13 +253,19 @@ export function DeleteAccountPage() {
                   Deletion Request Received
                 </h3>
                 <p className="text-xs leading-relaxed text-[#17593A]/90 sm:text-sm">
-                  Your request for <strong>{submittedRequest.email}</strong> has been queued for
-                  permanent removal. Your personal data and availability records will be purged{' '}
-                  <strong>within 7 days</strong>.
+                  Your request{submittedRequest.email ? (
+                    <>
+                      {' '}for <strong>{submittedRequest.email}</strong>
+                    </>
+                  ) : null}{' '}
+                  has been queued for permanent removal. Your personal data and availability records
+                  will be purged <strong>within 7 days</strong>.
                 </p>
-                <p className="pt-1 font-mono text-[11px] font-bold text-[#17593A]">
-                  Request Reference: {submittedRequest.id}
-                </p>
+                {submittedRequest.id ? (
+                  <p className="pt-1 font-mono text-[11px] font-bold text-[#17593A]">
+                    Request Reference: {submittedRequest.id}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -352,7 +359,21 @@ export function DeleteAccountPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p className="text-[11px] font-medium text-[#5C544D]">
-              Need help? Review our{' '}
+              Need help? Email{' '}
+              <a
+                href="mailto:syedhamza1238@gmail.com"
+                className="font-bold text-[#E66B50] underline"
+              >
+                syedhamza1238@gmail.com
+              </a>
+              , call{' '}
+              <a
+                href="tel:+917676753683"
+                className="font-bold text-[#191817] underline tabular-nums"
+              >
+                +91 76767 53683
+              </a>
+              , or review our{' '}
               <Link to="/privacy-policy" className="font-bold text-[#E66B50] underline">
                 Privacy Policy
               </Link>
