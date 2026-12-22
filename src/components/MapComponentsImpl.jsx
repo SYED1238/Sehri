@@ -46,8 +46,45 @@ import {
 } from '../services/mapsService';
 
 const DEFAULT_CENTER = [12.9716, 77.6095]; // [lat, lng]
-const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const GOOGLE_TILE_SUBDOMAINS = ['mt0', 'mt1', 'mt2', 'mt3'];
+const GOOGLE_STREET_TILE_URL = 'https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN';
+const GOOGLE_SATELLITE_TILE_URL = 'https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN';
+const GOOGLE_TILE_ATTRIBUTION = '&copy; Google Maps';
+
+function GoogleMapsTileLayer({ styleMode = 'street' }) {
+  const isSatellite = styleMode === 'satellite';
+  const lyrs = isSatellite ? 'y' : 'm';
+  return (
+    <TileLayer
+      key={`gmap-${lyrs}`}
+      url={isSatellite ? GOOGLE_SATELLITE_TILE_URL : GOOGLE_STREET_TILE_URL}
+      subdomains={GOOGLE_TILE_SUBDOMAINS}
+      maxZoom={20}
+      maxNativeZoom={19}
+      keepBuffer={isSatellite ? 4 : 6}
+      attribution={GOOGLE_TILE_ATTRIBUTION}
+      eventHandlers={{
+        tileerror(err) {
+          if (err?.tile && !err.tile.dataset.retried && err.coords) {
+            err.tile.dataset.retried = 'true';
+            const { x, y, z } = err.coords;
+            const sub = GOOGLE_TILE_SUBDOMAINS[Math.abs(x + y) % 4];
+            err.tile.src = `https://${sub}.google.com/vt/lyrs=${lyrs}&x=${x}&y=${y}&z=${z}&hl=en&gl=IN`;
+          } else if (
+            err?.tile &&
+            err.tile.dataset.retried === 'true' &&
+            err.coords &&
+            !err.tile.dataset.osmFallback
+          ) {
+            err.tile.dataset.osmFallback = 'true';
+            const { x, y, z } = err.coords;
+            err.tile.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+          }
+        },
+      }}
+    />
+  );
+}
 
 function isStrictFiniteCoord(value, min, max) {
   if (value === null || value === '' || typeof value === 'boolean') return false;
@@ -88,14 +125,15 @@ function isWebGLAvailable() {
 }
 
 function getFallbackEngine() {
-  return isOlaMapsConfigured() && isWebGLAvailable() ? 'ola' : 'leaflet';
+  // Match Savera Paradise: use Google Maps Street & Satellite tiles via Leaflet everywhere
+  // when no Google Maps JS SDK key is set (zero API key needed, full Street + Satellite).
+  return 'leaflet';
 }
 
 /**
- * Shared 3-tier map engine selector:
+ * Shared map engine selector:
  * 1) Official Google Maps JS SDK when VITE_GOOGLE_MAPS_API_KEY is present & valid
- * 2) Ola Maps GL vector tiles when WebGL + VITE_OLA_MAPS_API_KEY are available
- * 3) OpenStreetMap / Leaflet fallback
+ * 2) Leaflet with Google Maps Street & Satellite Hybrid tiles (same as Savera Paradise)
  */
 function useMapEngine() {
   const [engine, setEngine] = useState(() =>
@@ -805,11 +843,12 @@ function InteractivePickerCanvas({
       <MapContainer
         center={[validLat, validLng]}
         zoom={16}
+        maxZoom={20}
         scrollWheelZoom={interactive}
         dragging={interactive}
         className="markaz-map z-0 h-full w-full"
       >
-        <TileLayer url={OSM_TILE_URL} attribution={OSM_ATTRIBUTION} />
+        <GoogleMapsTileLayer styleMode={styleMode} />
         <LeafletResizeHandler />
         {interactive && (
           <LeafletPickerEvents
@@ -1015,8 +1054,7 @@ export function LocationPickerMap({
     setFullscreenOpen(false);
   };
 
-  const engineDisplayName =
-    engine === 'google' ? 'Google Maps' : engine === 'ola' ? 'Ola Maps' : 'OpenStreetMap';
+  const engineDisplayName = engine === 'ola' ? 'Ola Maps' : 'Google Maps';
 
   const resolvedSourceName =
     resolvedPlace?.source === 'google'
@@ -1039,16 +1077,14 @@ export function LocationPickerMap({
         </button>
       ) : null}
 
-      {engine !== 'leaflet' ? (
-        <button
-          type="button"
-          onClick={() => setStyleMode((s) => (s === 'street' ? 'satellite' : 'street'))}
-          className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 px-3 py-1.5 text-[11px] font-bold text-[#191817] shadow-sm backdrop-blur-md transition hover:bg-[#EDE5D8]"
-        >
-          <Layers className="h-3.5 w-3.5 text-[#E66B50]" />
-          <span>{styleMode === 'street' ? 'Satellite' : 'Street'}</span>
-        </button>
-      ) : null}
+      <button
+        type="button"
+        onClick={() => setStyleMode((s) => (s === 'street' ? 'satellite' : 'street'))}
+        className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/95 px-3 py-1.5 text-[11px] font-bold text-[#191817] shadow-sm backdrop-blur-md transition hover:bg-[#EDE5D8]"
+      >
+        <Layers className="h-3.5 w-3.5 text-[#E66B50]" />
+        <span>{styleMode === 'street' ? 'Satellite' : 'Street'}</span>
+      </button>
 
       {interactive ? (
         <button
@@ -1830,10 +1866,11 @@ export function HostelsOverviewMap({
           <MapContainer
             center={flyTarget ? [flyTarget.lat, flyTarget.lng] : center}
             zoom={13}
+            maxZoom={20}
             scrollWheelZoom={true}
             className="markaz-map z-0 h-full w-full"
           >
-            <TileLayer url={OSM_TILE_URL} attribution={OSM_ATTRIBUTION} />
+            <GoogleMapsTileLayer styleMode={styleMode} />
             <LeafletResizeHandler />
             {onMapClick ? (
               <LeafletOverviewClickEvents onMapClick={(c) => onMapClickRef.current?.(c)} />
@@ -1964,32 +2001,28 @@ export function HostelsOverviewMap({
         )}
 
         {/* Top-right All Pins reset & Street / Satellite switcher */}
-        {engine !== 'leaflet' || (validMarkers.length > 1 && flyTarget) ? (
-          <div className="pointer-events-none absolute top-2.5 right-2.5 z-[400] flex items-center gap-1.5">
-            {validMarkers.length > 1 && flyTarget ? (
-              <button
-                type="button"
-                onClick={handleResetAllPins}
-                className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#191817]/92 px-3 py-1.5 text-[11px] font-bold text-[#FAF7F1] shadow-sm backdrop-blur-md transition hover:bg-[#E66B50]"
-                title="Zoom back out to see all hostel pins"
-              >
-                <Maximize2 className="h-3 w-3 text-[#F3B34F]" />
-                <span>All Pins</span>
-              </button>
-            ) : null}
+        <div className="pointer-events-none absolute top-2.5 right-2.5 z-[400] flex items-center gap-1.5">
+          {validMarkers.length > 1 && flyTarget ? (
+            <button
+              type="button"
+              onClick={handleResetAllPins}
+              className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#191817]/92 px-3 py-1.5 text-[11px] font-bold text-[#FAF7F1] shadow-sm backdrop-blur-md transition hover:bg-[#E66B50]"
+              title="Zoom back out to see all hostel pins"
+            >
+              <Maximize2 className="h-3 w-3 text-[#F3B34F]" />
+              <span>All Pins</span>
+            </button>
+          ) : null}
 
-            {engine !== 'leaflet' ? (
-              <button
-                type="button"
-                onClick={() => setStyleMode((s) => (s === 'street' ? 'satellite' : 'street'))}
-                className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/94 px-3 py-1.5 text-[11px] font-bold text-[#191817] shadow-sm backdrop-blur-md transition hover:bg-[#EDE5D8]"
-              >
-                <Layers className="h-3.5 w-3.5 text-[#E66B50]" />
-                <span>{styleMode === 'street' ? 'Satellite' : 'Street'}</span>
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+          <button
+            type="button"
+            onClick={() => setStyleMode((s) => (s === 'street' ? 'satellite' : 'street'))}
+            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1]/94 px-3 py-1.5 text-[11px] font-bold text-[#191817] shadow-sm backdrop-blur-md transition hover:bg-[#EDE5D8]"
+          >
+            <Layers className="h-3.5 w-3.5 text-[#E66B50]" />
+            <span>{styleMode === 'street' ? 'Satellite' : 'Street'}</span>
+          </button>
+        </div>
       </div>
     </div>
   );
