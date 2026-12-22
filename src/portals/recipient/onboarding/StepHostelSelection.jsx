@@ -1,17 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Check,
   CheckCircle2,
   ChevronRight,
   CornerDownRight,
   Edit3,
+  Info,
+  KeyRound,
   List,
   Loader2,
   Map as MapIcon,
   MapPin,
+  PlusCircle,
   Search,
   Send,
+  ShieldAlert,
   User,
   Users,
   X,
@@ -67,10 +72,16 @@ export function StepHostelSelection({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [submittingGroup, setSubmittingGroup] = useState(false);
   const reverseGeoSeqRef = React.useRef(0);
+  const lastJoinModeRef = React.useRef(
+    hostelState.hostelMode === 'join_group' ? 'join_group' : 'existing'
+  );
+  const lastCreateModeRef = React.useRef(
+    hostelState.hostelMode === 'new' ? 'new' : 'create_group'
+  );
 
   const {
     hostelMode,
-    besideStayType = 'individual',
+    singleLocationType = 'independent',
     searchQuery,
     selectedHostelId,
     focusTrigger,
@@ -88,6 +99,9 @@ export function StepHostelSelection({
     pickerFullscreenTrigger,
     tappedMapSpot,
   } = hostelState;
+
+  const isCreateTabActive = hostelMode === 'create_group' || hostelMode === 'new';
+  const isSingleBeside = hostelMode === 'new' && singleLocationType === 'beside';
 
   const mainApprovedHostels = useMemo(
     () =>
@@ -165,26 +179,45 @@ export function StepHostelSelection({
     [approvedHostels, hostelMap]
   );
 
-  const switchMode = (nextMode) => {
+  const switchMode = (nextMode, extraPatch = {}) => {
     reverseGeoSeqRef.current += 1;
     onClearError();
+    if (nextMode === 'existing' || nextMode === 'join_group') {
+      lastJoinModeRef.current = nextMode;
+    } else if (nextMode === 'create_group' || nextMode === 'new') {
+      lastCreateModeRef.current = nextMode;
+    }
     const patch = {
       hostelMode: nextMode,
       tappedMapSpot: null,
+      ...extraPatch,
     };
-    if (nextMode === 'beside') {
-      const parent =
-        (selectedHostel && !selectedHostel.parent_hostel_id
-          ? selectedHostel
-          : selectedHostel?.parent_hostel_id
-            ? hostelMap.get(selectedHostel.parent_hostel_id)
-            : mainApprovedHostels[0]) || mainApprovedHostels[0];
-      if (parent && !parentHostelId) {
-        patch.parentHostelId = parent.id;
+    if (nextMode === 'new') {
+      const nextLocType = extraPatch.singleLocationType || singleLocationType;
+      if (nextLocType === 'beside' && !parentHostelId && mainApprovedHostels[0]) {
+        patch.parentHostelId = mainApprovedHostels[0].id;
       }
       patch.pinConfirmed = false;
-    } else if (nextMode === 'new') {
-      patch.pinConfirmed = false;
+    }
+    onUpdateHostelState(patch);
+  };
+
+  const switchPrimaryTab = (tab) => {
+    if (tab === 'join') {
+      switchMode(lastJoinModeRef.current || 'existing');
+    } else {
+      switchMode(lastCreateModeRef.current || 'create_group');
+    }
+  };
+
+  const handleSingleLocationTypeChange = (nextType) => {
+    onClearError();
+    const patch = {
+      singleLocationType: nextType,
+      pinConfirmed: false,
+    };
+    if (nextType === 'beside' && !parentHostelId && mainApprovedHostels[0]) {
+      patch.parentHostelId = mainApprovedHostels[0].id;
     }
     onUpdateHostelState(patch);
   };
@@ -206,7 +239,7 @@ export function StepHostelSelection({
     });
   };
 
-  const handleBesideGroupSubmit = async (payload) => {
+  const handleCreateGroupSubmit = async (payload) => {
     if (!onCreateGroup) return;
     setSubmittingGroup(true);
     try {
@@ -236,8 +269,9 @@ export function StepHostelSelection({
     .filter(Boolean)
     .join(' • ');
 
-  const isGroupFlowActive =
-    hostelMode === 'group' || (hostelMode === 'beside' && besideStayType === 'group');
+  const isGroupFlowActive = hostelMode === 'join_group' || hostelMode === 'create_group';
+  const rejectedGroup = groupState?.group?.status === 'rejected' ? groupState.group : null;
+  const pastMembership = groupState?.past_membership || null;
 
   const isSelectionReady =
     hostelMode === 'existing'
@@ -250,30 +284,30 @@ export function StepHostelSelection({
               newHostelLandmark.trim() &&
               pinConfirmed &&
               coords &&
-              (hostelMode !== 'beside' || parentHostelId)
+              (!isSingleBeside || parentHostelId)
           );
 
   const modeHelperText =
     hostelMode === 'existing'
       ? approvedView === 'map'
-        ? 'Tap any pin to select your approved hostel, or tap an empty spot to register as Single Person.'
-        : 'Search and tap your already-approved hostel below, or switch to Map view to browse pins.'
-      : hostelMode === 'beside'
-        ? 'Select the approved hostel you stay beside, then choose Individual or Create a Group.'
-        : hostelMode === 'group'
-          ? 'Create a shared private Group Stay or join an existing approved group using a Group ID.'
-          : 'Single Person custom location — enter details and confirm your exact map entrance pin.';
+        ? 'Tap any pin to select your approved hostel, or tap an empty spot to create a Single Person pin.'
+        : 'Pick an already-approved hostel below, or switch to Map view to browse pins.'
+      : hostelMode === 'join_group'
+        ? 'Have a Group ID from a roommate or leader? Preview the approved group and request to join.'
+        : hostelMode === 'create_group'
+          ? 'Create a private shared stop for your group (standalone or beside an approved hostel).'
+          : 'Register just yourself with your own location details and confirmed entrance pin.';
 
   const modeBadgeText =
     hostelMode === 'existing'
       ? `${approvedHostels.length} Hostels`
-      : hostelMode === 'beside'
-        ? besideStayType === 'group'
-          ? 'Beside Group'
-          : 'Beside Hostel'
-        : hostelMode === 'group'
-          ? 'Group Stay'
-          : 'Single Person';
+      : hostelMode === 'join_group'
+        ? 'Join Group'
+        : hostelMode === 'create_group'
+          ? 'Create Group'
+          : isSingleBeside
+            ? 'Beside Hostel'
+            : 'Single Person';
 
   return (
     <div className="space-y-4">
@@ -385,10 +419,15 @@ export function StepHostelSelection({
               <span>Not Selected</span>
             </span>
           )
-        ) : hostelMode === 'group' ? (
+        ) : hostelMode === 'join_group' ? (
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-2.5 py-1 text-[11px] font-bold text-[#191817]">
+            <KeyRound className="h-3 w-3 text-[#E66B50]" />
+            <span>Enter Group ID</span>
+          </span>
+        ) : hostelMode === 'create_group' ? (
           <span className="inline-flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-2.5 py-1 text-[11px] font-bold text-[#191817]">
             <Users className="h-3 w-3 text-[#E66B50]" />
-            <span>Create or Join</span>
+            <span>Shared Stop</span>
           </span>
         ) : (
           <span
@@ -398,13 +437,13 @@ export function StepHostelSelection({
                 : 'border-[#E66B50]/35 bg-[#FFF2EE] text-[#B64D36]'
             }`}
           >
-            {hostelMode === 'beside' ? (
+            {isSingleBeside ? (
               <CornerDownRight className="h-3 w-3 shrink-0" />
             ) : (
               <MapPin className="h-3 w-3 shrink-0" />
             )}
             <span className="truncate">
-              {hostelMode === 'beside'
+              {isSingleBeside
                 ? chosenParentHostel
                   ? `Beside ${chosenParentHostel.name}`
                   : 'Beside Hostel'
@@ -414,7 +453,7 @@ export function StepHostelSelection({
         )}
       </div>
 
-      {/* 3. Main 4-Choice Stay & Location Card */}
+      {/* 3. Main 2-Level Stay & Location Card: Join (Hostel | Group) / Not listed? Create (Group | Single Person) */}
       <div className="glass-card relative overflow-hidden rounded-[26px]">
         <div
           aria-hidden="true"
@@ -424,73 +463,239 @@ export function StepHostelSelection({
         />
 
         <div className="space-y-4 p-4 pl-5 sm:p-6 sm:pl-7">
-          {/* 4-Choice Segmented Switcher: Approved Hostel | Beside | Single Person | Group Stay */}
-          <div className="space-y-2">
+          {pastMembership?.status === 'removed' ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-[18px] border border-[#F3B34F]/65 bg-[#FFF7E6] p-3.5 text-xs text-[#8B5A12]"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-0.5">
+                <p className="font-extrabold">Removed from Previous Group</p>
+                <p>
+                  You were removed from{' '}
+                  <strong>{pastMembership.group_name || 'your previous group'}</strong>. Choose an
+                  option under <strong>Join</strong> or <strong>Not listed? Create</strong> below.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Level 1: Join | Not listed? Create */}
+          <div className="space-y-2.5">
             <div
               role="tablist"
-              aria-label="Delivery location type"
-              className="grid grid-cols-2 gap-1.5 rounded-[18px] border border-[#DFD5C5] bg-[#EFE8DC] p-1 sm:grid-cols-4"
+              aria-label="Choose whether to join or create a delivery location"
+              className="grid grid-cols-2 gap-1.5 rounded-[20px] border border-[#DFD5C5] bg-[#EFE8DC] p-1"
             >
               <button
                 type="button"
                 role="tab"
-                aria-selected={hostelMode === 'existing'}
-                onClick={() => switchMode('existing')}
-                className={`flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-[14px] px-2 py-2 text-[11px] font-extrabold transition sm:text-xs ${
-                  hostelMode === 'existing'
-                    ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
-                    : 'text-[#5C544D] hover:text-[#191817]'
+                aria-selected={!isCreateTabActive}
+                onClick={() => switchPrimaryTab('join')}
+                className={`flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[15px] px-3 py-2 text-xs font-extrabold transition sm:text-[13px] ${
+                  !isCreateTabActive
+                    ? 'bg-[#191817] text-[#FAF7F1] shadow-[0_10px_22px_-12px_rgba(25,24,23,0.65)]'
+                    : 'text-[#5C544D] hover:bg-[#FAF7F1]/60 hover:text-[#191817]'
                 }`}
               >
-                <Building2 className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Approved Hostel</span>
+                <Building2 className={`h-4 w-4 shrink-0 ${!isCreateTabActive ? 'text-[#F3B34F]' : ''}`} />
+                <span>Join</span>
               </button>
 
               <button
                 type="button"
                 role="tab"
-                aria-selected={hostelMode === 'beside'}
-                onClick={() => switchMode('beside')}
-                className={`flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-[14px] px-2 py-2 text-[11px] font-extrabold transition sm:text-xs ${
-                  hostelMode === 'beside'
-                    ? 'bg-[#E66B50] text-[#FAF7F1] shadow-sm'
-                    : 'text-[#5C544D] hover:text-[#191817]'
+                aria-selected={isCreateTabActive}
+                onClick={() => switchPrimaryTab('create')}
+                className={`flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-[15px] px-3 py-2 text-xs font-extrabold transition sm:text-[13px] ${
+                  isCreateTabActive
+                    ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_22px_-12px_rgba(230,107,80,0.8)]'
+                    : 'text-[#5C544D] hover:bg-[#FAF7F1]/60 hover:text-[#191817]'
                 }`}
               >
-                <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Beside</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={hostelMode === 'new'}
-                onClick={() => switchMode('new')}
-                className={`flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-[14px] px-2 py-2 text-[11px] font-extrabold transition sm:text-xs ${
-                  hostelMode === 'new'
-                    ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
-                    : 'text-[#5C544D] hover:text-[#191817]'
-                }`}
-              >
-                <MapPin className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Single Person</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={hostelMode === 'group'}
-                onClick={() => switchMode('group')}
-                className={`flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-[14px] px-2 py-2 text-[11px] font-extrabold transition sm:text-xs ${
-                  hostelMode === 'group'
-                    ? 'bg-[#191817] text-[#F3B34F] shadow-sm'
-                    : 'text-[#5C544D] hover:text-[#191817]'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">Group Stay</span>
+                <PlusCircle className="h-4 w-4 shrink-0" />
+                <span className="truncate">Not listed? Create</span>
               </button>
             </div>
+
+            {/* Level 2: Two clear sub-options under the selected primary tab */}
+            {!isCreateTabActive ? (
+              <div
+                role="tablist"
+                aria-label="Join options"
+                className="grid grid-cols-2 gap-2"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hostelMode === 'existing'}
+                  onClick={() => switchMode('existing')}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[16px] border p-3 text-left transition ${
+                    hostelMode === 'existing'
+                      ? 'border-[#E66B50] bg-[#FFF4F1] ring-2 ring-[#E66B50]/18'
+                      : 'border-[#DFD5C5] bg-white hover:border-[#C9B9A2] hover:bg-[#FAF7F1]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                        hostelMode === 'existing'
+                          ? 'bg-[#191817] text-[#F3B34F]'
+                          : 'bg-[#EDE5D8] text-[#5C544D]'
+                      }`}
+                    >
+                      <Building2 className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-display text-xs font-extrabold text-[#191817] sm:text-[13px]">
+                        Join Hostel
+                      </p>
+                      <p className="truncate text-[10.5px] font-medium text-[#82786F]">
+                        Listed hostel
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`hidden h-5 w-5 shrink-0 items-center justify-center rounded-full border sm:flex ${
+                      hostelMode === 'existing'
+                        ? 'border-[#E66B50] bg-[#E66B50] text-white'
+                        : 'border-[#DFD5C5] bg-[#FAF7F1]'
+                    }`}
+                  >
+                    {hostelMode === 'existing' ? <Check className="h-3 w-3 stroke-[3]" /> : null}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hostelMode === 'join_group'}
+                  onClick={() => switchMode('join_group')}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[16px] border p-3 text-left transition ${
+                    hostelMode === 'join_group'
+                      ? 'border-[#E66B50] bg-[#FFF4F1] ring-2 ring-[#E66B50]/18'
+                      : 'border-[#DFD5C5] bg-white hover:border-[#C9B9A2] hover:bg-[#FAF7F1]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                        hostelMode === 'join_group'
+                          ? 'bg-[#191817] text-[#F3B34F]'
+                          : 'bg-[#EDE5D8] text-[#5C544D]'
+                      }`}
+                    >
+                      <KeyRound className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-display text-xs font-extrabold text-[#191817] sm:text-[13px]">
+                        Join Group
+                      </p>
+                      <p className="truncate text-[10.5px] font-medium text-[#82786F]">
+                        With Group ID
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`hidden h-5 w-5 shrink-0 items-center justify-center rounded-full border sm:flex ${
+                      hostelMode === 'join_group'
+                        ? 'border-[#E66B50] bg-[#E66B50] text-white'
+                        : 'border-[#DFD5C5] bg-[#FAF7F1]'
+                    }`}
+                  >
+                    {hostelMode === 'join_group' ? <Check className="h-3 w-3 stroke-[3]" /> : null}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div
+                role="tablist"
+                aria-label="Create location options"
+                className="grid grid-cols-2 gap-2"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hostelMode === 'create_group'}
+                  onClick={() => switchMode('create_group')}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[16px] border p-3 text-left transition ${
+                    hostelMode === 'create_group'
+                      ? 'border-[#191817] bg-[#FAF7F1] ring-2 ring-[#191817]/12'
+                      : 'border-[#DFD5C5] bg-white hover:border-[#C9B9A2] hover:bg-[#FAF7F1]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                        hostelMode === 'create_group'
+                          ? 'bg-[#E66B50] text-white'
+                          : 'bg-[#EDE5D8] text-[#5C544D]'
+                      }`}
+                    >
+                      <Users className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-display text-xs font-extrabold text-[#191817] sm:text-[13px]">
+                        Create a Group
+                      </p>
+                      <p className="truncate text-[10.5px] font-medium text-[#82786F]">
+                        Shared stop
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`hidden h-5 w-5 shrink-0 items-center justify-center rounded-full border sm:flex ${
+                      hostelMode === 'create_group'
+                        ? 'border-[#191817] bg-[#191817] text-[#F3B34F]'
+                        : 'border-[#DFD5C5] bg-[#FAF7F1]'
+                    }`}
+                  >
+                    {hostelMode === 'create_group' ? <Check className="h-3 w-3 stroke-[3]" /> : null}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={hostelMode === 'new'}
+                  onClick={() => switchMode('new')}
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-[16px] border p-3 text-left transition ${
+                    hostelMode === 'new'
+                      ? 'border-[#191817] bg-[#FAF7F1] ring-2 ring-[#191817]/12'
+                      : 'border-[#DFD5C5] bg-white hover:border-[#C9B9A2] hover:bg-[#FAF7F1]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition ${
+                        hostelMode === 'new'
+                          ? 'bg-[#E66B50] text-white'
+                          : 'bg-[#EDE5D8] text-[#5C544D]'
+                      }`}
+                    >
+                      <User className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-display text-xs font-extrabold text-[#191817] sm:text-[13px]">
+                        Single Person
+                      </p>
+                      <p className="truncate text-[10.5px] font-medium text-[#82786F]">
+                        Just yourself
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`hidden h-5 w-5 shrink-0 items-center justify-center rounded-full border sm:flex ${
+                      hostelMode === 'new'
+                        ? 'border-[#191817] bg-[#191817] text-[#F3B34F]'
+                        : 'border-[#DFD5C5] bg-[#FAF7F1]'
+                    }`}
+                  >
+                    {hostelMode === 'new' ? <Check className="h-3 w-3 stroke-[3]" /> : null}
+                  </span>
+                </button>
+              </div>
+            )}
 
             <p className="px-0.5 text-xs font-medium text-[#5C544D]">{modeHelperText}</p>
           </div>
@@ -591,24 +796,24 @@ export function StepHostelSelection({
                           ) : null}
                           <button
                             type="button"
-                            onClick={() => switchMode('beside')}
-                            className="cursor-pointer rounded-full border border-[#E66B50]/40 bg-[#FFF2EE] px-3 py-1 text-[11px] font-bold text-[#B64D36] transition hover:bg-[#FCEAE6]"
-                          >
-                            Beside a Hostel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchMode('new')}
-                            className="cursor-pointer rounded-full bg-[#191817] px-3 py-1 text-[11px] font-bold text-[#FAF7F1] transition hover:bg-[#2E2A27]"
-                          >
-                            Single Person Pin
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchMode('group')}
+                            onClick={() => switchMode('join_group')}
                             className="cursor-pointer rounded-full border border-[#DFD5C5] bg-white px-3 py-1 text-[11px] font-bold text-[#191817] transition hover:bg-[#EDE5D8]"
                           >
-                            Group Stay
+                            Join Group
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchMode('create_group')}
+                            className="cursor-pointer rounded-full border border-[#E66B50]/40 bg-[#FFF2EE] px-3 py-1 text-[11px] font-bold text-[#B64D36] transition hover:bg-[#FCEAE6]"
+                          >
+                            Create a Group
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchMode('new', { singleLocationType: 'independent' })}
+                            className="cursor-pointer rounded-full bg-[#191817] px-3 py-1 text-[11px] font-bold text-[#FAF7F1] transition hover:bg-[#2E2A27]"
+                          >
+                            Single Person
                           </button>
                         </div>
                       </div>
@@ -678,34 +883,24 @@ export function StepHostelSelection({
 
                   {filteredHostels.length > 0 ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[#F5F0E7] px-3 py-2 text-[11px] text-[#5C544D]">
-                      <span className="font-medium">Hostel not listed?</span>
+                      <span className="font-medium">Not listed?</span>
                       <div className="flex flex-wrap items-center gap-2 font-bold">
                         <button
                           type="button"
-                          onClick={() => switchMode('beside')}
+                          onClick={() => switchMode('create_group')}
                           className="cursor-pointer text-[#B64D36] hover:underline"
                         >
-                          Beside a Hostel
+                          Create a Group
                         </button>
                         <span aria-hidden="true" className="text-[#C9B9A2]">
                           •
                         </span>
                         <button
                           type="button"
-                          onClick={() => switchMode('new')}
+                          onClick={() => switchMode('new', { singleLocationType: 'independent' })}
                           className="cursor-pointer text-[#191817] hover:underline"
                         >
                           Single Person
-                        </button>
-                        <span aria-hidden="true" className="text-[#C9B9A2]">
-                          •
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => switchMode('group')}
-                          className="cursor-pointer text-[#17593A] hover:underline"
-                        >
-                          Group Stay
                         </button>
                       </div>
                     </div>
@@ -745,8 +940,10 @@ export function StepHostelSelection({
                             const spot = tappedMapSpot;
                             const seq = ++reverseGeoSeqRef.current;
                             onClearError();
+                            lastCreateModeRef.current = 'new';
                             onUpdateHostelState({
                               hostelMode: 'new',
+                              singleLocationType: 'independent',
                               coords: spot,
                               pinConfirmed: false,
                               tappedMapSpot: null,
@@ -802,144 +999,150 @@ export function StepHostelSelection({
             </div>
           ) : null}
 
-          {/* D. GROUP STAY (Create Independent / Beside OR Join by Group ID) */}
-          {hostelMode === 'group' ? (
+          {/* B. JOIN -> JOIN GROUP (embedded Group ID lookup & join request) */}
+          {hostelMode === 'join_group' ? (
             <GroupStayPanel
               groupState={groupState}
               approvedHostels={approvedHostels}
               profilePreview={profilePreview}
+              initialAction="join"
+              embeddedMode="join"
               onCreateGroup={onCreateGroup}
               onLookupGroup={onLookupGroup}
               onRequestJoin={onRequestJoin}
               onRefresh={onRefreshGroup}
               onNotify={onNotify}
-              canSwitchToHostel={true}
-              onChooseOtherOption={() => switchMode('existing')}
             />
           ) : null}
 
-          {/* B. BESIDE HOSTEL -> Parent Picker + Individual / Create a Group Decision */}
-          {hostelMode === 'beside' ? (
+          {/* C. NOT LISTED? CREATE -> CREATE A GROUP (Independent or Beside Approved Hostel inside) */}
+          {hostelMode === 'create_group' ? (
             <div className="space-y-4">
-              <div className="rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5 space-y-3">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="beside-parent-hostel"
-                    className="block text-xs font-extrabold text-[#191817]"
-                  >
-                    Which Approved Hostel Do You Stay Beside? *
-                  </label>
-                  <select
-                    id="beside-parent-hostel"
-                    value={parentHostelId}
-                    onChange={(e) => handleParentChange(e.target.value)}
-                    className="fb-input bg-white font-bold"
-                  >
-                    {mainApprovedHostels.length === 0 ? (
-                      <option value="">No approved main hostels available</option>
-                    ) : (
-                      mainApprovedHostels.map((mh) => (
-                        <option key={mh.id} value={mh.id}>
-                          {mh.name} — {mh.landmark}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-
-                {/* New Beside decision: Individual vs Create a Group */}
-                <div className="space-y-2 border-t border-[#DFD5C5] pt-3">
-                  <p className="text-xs font-extrabold text-[#191817]">
-                    How are you staying beside this hostel?
-                  </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearError();
-                        onUpdateHostelState({ besideStayType: 'individual' });
-                      }}
-                      className={`flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-3 text-left transition ${
-                        besideStayType === 'individual'
-                          ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
-                          : 'border-[#DFD5C5] bg-white text-[#5C544D] hover:border-[#E66B50]'
-                      }`}
-                    >
-                      <User
-                        className={`h-4 w-4 shrink-0 ${
-                          besideStayType === 'individual' ? 'text-[#F3B34F]' : 'text-[#E66B50]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <p className="font-display text-xs font-extrabold">Individual</p>
-                        <p
-                          className={`text-[10.5px] ${
-                            besideStayType === 'individual'
-                              ? 'text-[#FAF7F1]/75'
-                              : 'text-[#82786F]'
-                          }`}
-                        >
-                          Register just yourself beside this hostel
-                        </p>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearError();
-                        onUpdateHostelState({ besideStayType: 'group' });
-                      }}
-                      className={`flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-3 text-left transition ${
-                        besideStayType === 'group'
-                          ? 'border-[#E66B50] bg-[#E66B50] text-[#FAF7F1] shadow-sm'
-                          : 'border-[#DFD5C5] bg-white text-[#5C544D] hover:border-[#E66B50]'
-                      }`}
-                    >
-                      <Users
-                        className={`h-4 w-4 shrink-0 ${
-                          besideStayType === 'group' ? 'text-[#FAF7F1]' : 'text-[#E66B50]'
-                        }`}
-                      />
-                      <div className="min-w-0">
-                        <p className="font-display text-xs font-extrabold">Create a Group</p>
-                        <p
-                          className={`text-[10.5px] ${
-                            besideStayType === 'group'
-                              ? 'text-[#FAF7F1]/85'
-                              : 'text-[#82786F]'
-                          }`}
-                        >
-                          Shared stop beside this hostel for roommates
-                        </p>
-                      </div>
-                    </button>
+              {rejectedGroup ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[20px] border border-[#E66B50]/45 bg-[#FCEAE6] p-4 text-xs text-[#9E3520]"
+                >
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="space-y-0.5">
+                    <p className="font-display font-extrabold">
+                      Previous Group Request Rejected: {rejectedGroup.group_name}
+                    </p>
+                    <p className="leading-relaxed">
+                      {rejectedGroup.rejection_reason ||
+                        'Please review your location pin and details before resubmitting.'}
+                    </p>
                   </div>
                 </div>
-              </div>
-
-              {besideStayType === 'group' ? (
-                <GroupCreationForm
-                  approvedHostels={approvedHostels}
-                  profilePreview={profilePreview}
-                  initialLocationType="beside"
-                  initialParentHostelId={parentHostelId}
-                  lockParentHostel={Boolean(chosenParentHostel)}
-                  isSubmitting={submittingGroup}
-                  onSubmitGroup={handleBesideGroupSubmit}
-                  onChangeParentRequest={() => {
-                    const el = document.getElementById('beside-parent-hostel');
-                    el?.focus();
-                  }}
-                />
               ) : null}
+
+              <GroupCreationForm
+                approvedHostels={approvedHostels}
+                profilePreview={profilePreview}
+                initialLocationType="independent"
+                editingRejectedGroup={rejectedGroup}
+                isSubmitting={submittingGroup}
+                onSubmitGroup={handleCreateGroupSubmit}
+              />
             </div>
           ) : null}
 
-          {/* C. SINGLE PERSON or BESIDE -> INDIVIDUAL Form (with Mandatory Exact Pin) */}
-          {hostelMode === 'new' ||
-          (hostelMode === 'beside' && besideStayType === 'individual') ? (
+          {/* D. NOT LISTED? CREATE -> SINGLE PERSON (Independent or Beside Approved Hostel) */}
+          {hostelMode === 'new' ? (
             <div className="space-y-4">
+              <div className="space-y-2 rounded-[18px] border border-[#DFD5C5] bg-[#F5F0E7] p-3.5">
+                <span className="block text-xs font-extrabold text-[#191817]">Location Type</span>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSingleLocationTypeChange('independent')}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-3 text-left transition ${
+                      singleLocationType === 'independent'
+                        ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
+                        : 'border-[#DFD5C5] bg-white text-[#5C544D] hover:border-[#E66B50]'
+                    }`}
+                  >
+                    <MapPin
+                      className={`h-4 w-4 shrink-0 ${
+                        singleLocationType === 'independent' ? 'text-[#F3B34F]' : 'text-[#E66B50]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="font-display text-xs font-extrabold">Independent Location</p>
+                      <p
+                        className={`text-[10.5px] ${
+                          singleLocationType === 'independent'
+                            ? 'text-[#FAF7F1]/75'
+                            : 'text-[#82786F]'
+                        }`}
+                      >
+                        New PG, flat, house, or room
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSingleLocationTypeChange('beside')}
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-[14px] border p-3 text-left transition ${
+                      singleLocationType === 'beside'
+                        ? 'border-[#E66B50] bg-[#E66B50] text-[#FAF7F1] shadow-sm'
+                        : 'border-[#DFD5C5] bg-white text-[#5C544D] hover:border-[#E66B50]'
+                    }`}
+                  >
+                    <CornerDownRight
+                      className={`h-4 w-4 shrink-0 ${
+                        singleLocationType === 'beside' ? 'text-[#FAF7F1]' : 'text-[#E66B50]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="font-display text-xs font-extrabold">Beside Approved Hostel</p>
+                      <p
+                        className={`text-[10.5px] ${
+                          singleLocationType === 'beside' ? 'text-[#FAF7F1]/85' : 'text-[#82786F]'
+                        }`}
+                      >
+                        Linked for reference with own pin
+                      </p>
+                    </div>
+                  </button>
+                </div>
+
+                {isSingleBeside ? (
+                  <div className="space-y-1.5 pt-2">
+                    <label
+                      htmlFor="beside-parent-hostel"
+                      className="block text-xs font-bold text-[#191817]"
+                    >
+                      Which Approved Hostel Do You Stay Beside? *
+                    </label>
+                    <select
+                      id="beside-parent-hostel"
+                      value={parentHostelId}
+                      onChange={(e) => handleParentChange(e.target.value)}
+                      className="fb-input bg-white font-bold"
+                    >
+                      {mainApprovedHostels.length === 0 ? (
+                        <option value="">No approved main hostels available</option>
+                      ) : (
+                        mainApprovedHostels.map((mh) => (
+                          <option key={mh.id} value={mh.id}>
+                            {mh.name} — {mh.landmark}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <p className="flex items-start gap-1.5 text-[11px] font-medium text-[#8B5A12]">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        The parent hostel is only a reference marker. Pin your own exact entrance
+                        below.
+                      </span>
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+
               <div className="space-y-2">
                 <span className="block text-xs font-extrabold text-[#191817]">Place Type</span>
                 <div className="flex flex-wrap gap-1.5">
@@ -975,7 +1178,7 @@ export function StepHostelSelection({
                     htmlFor="new-hostel-name"
                     className="mb-1 block text-xs font-bold text-[#24211E]"
                   >
-                    {hostelMode === 'beside'
+                    {isSingleBeside
                       ? `Your ${resolvedCategoryLabel} Name (Beside ${chosenParentHostel?.name || 'Hostel'}) *`
                       : `${activeCategoryOpt.nameLabel} *`}
                   </label>
@@ -989,7 +1192,7 @@ export function StepHostelSelection({
                     }}
                     onBlur={() => onMarkHostelTouched('newHostelName')}
                     placeholder={
-                      hostelMode === 'beside'
+                      isSingleBeside
                         ? 'e.g. Green Flat 2nd Floor (Beside Al-Ameen)'
                         : activeCategoryOpt.placeholder
                     }
@@ -1045,7 +1248,7 @@ export function StepHostelSelection({
                     }}
                     onBlur={() => onMarkHostelTouched('newHostelLandmark')}
                     placeholder={
-                      hostelMode === 'beside'
+                      isSingleBeside
                         ? 'e.g. Right next to hostel side gate'
                         : 'e.g. Near Masjid gate'
                     }
@@ -1115,14 +1318,14 @@ export function StepHostelSelection({
                 coords={coords}
                 pinConfirmed={pinConfirmed}
                 mapCenterHint={
-                  hostelMode === 'beside' && chosenParentHostel
+                  isSingleBeside && chosenParentHostel
                     ? { lat: Number(chosenParentHostel.lat), lng: Number(chosenParentHostel.lng) }
                     : null
                 }
                 categoryLabel={resolvedCategoryLabel}
                 label={newHostelName || 'Requested Location Pin'}
                 title={
-                  hostelMode === 'beside'
+                  isSingleBeside
                     ? `Exact Map Pin Beside ${chosenParentHostel?.name || 'Hostel'} *`
                     : 'Exact Single Person Map Pin *'
                 }
@@ -1154,7 +1357,7 @@ export function StepHostelSelection({
                   }));
                 }}
                 referenceMarkers={
-                  hostelMode === 'beside' && chosenParentHostel
+                  isSingleBeside && chosenParentHostel
                     ? [
                         {
                           id: chosenParentHostel.id,

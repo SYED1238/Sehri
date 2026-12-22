@@ -53,6 +53,7 @@ export function GroupStayPanel({
   approvedHostels = [],
   profilePreview = {},
   initialAction = null, // null | 'create' | 'join'
+  embeddedMode = null, // null | 'join' (hides internal chooser/back button when controlled by parent tabs)
   canSwitchToHostel = false,
   onCreateGroup,
   onLookupGroup,
@@ -490,9 +491,28 @@ export function GroupStayPanel({
   }
 
   // F. JOIN GROUP FLOW (Step 1 Lookup -> Step 2 Preview -> Step 3 Explicit Request)
-  if (action === 'join' || showJoinRetry) {
+  if (embeddedMode === 'join' || action === 'join' || showJoinRetry) {
     return (
       <div className="space-y-4">
+        {embeddedMode === 'join' && latestJoinReq?.status === 'rejected' ? (
+          <div
+            role="alert"
+            className="rounded-[20px] border border-[#E66B50]/45 bg-[#FCEAE6] p-4 text-xs text-[#9E3520] space-y-1"
+          >
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-0.5">
+                <p className="font-display font-extrabold">
+                  Previous Join Request Rejected: {latestJoinReq.group_name}
+                </p>
+                <p className="leading-relaxed">
+                  {latestJoinReq.rejection_reason || 'The admin team could not approve this request.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#191817] text-[#F3B34F]">
@@ -507,20 +527,22 @@ export function GroupStayPanel({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={submitting || lookingUp}
-            onClick={() => {
-              setAction(null);
-              setShowJoinRetry(false);
-              setLookupResult(null);
-              setLookupError('');
-              setPanelError('');
-            }}
-            className="inline-flex cursor-pointer items-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-3 py-1.5 text-[11px] font-bold text-[#191817] hover:bg-[#EDE5D8]"
-          >
-            Back
-          </button>
+          {embeddedMode !== 'join' ? (
+            <button
+              type="button"
+              disabled={submitting || lookingUp}
+              onClick={() => {
+                setAction(null);
+                setShowJoinRetry(false);
+                setLookupResult(null);
+                setLookupError('');
+                setPanelError('');
+              }}
+              className="inline-flex cursor-pointer items-center rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-3 py-1.5 text-[11px] font-bold text-[#191817] hover:bg-[#EDE5D8]"
+            >
+              Back
+            </button>
+          ) : null}
         </div>
 
         <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4 space-y-3">

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Bike, Download, FileCheck2, ShieldCheck, UserX } from 'lucide-react';
+import { ArrowLeft, Bike, Download, FileCheck2, Menu, ShieldCheck, UserX, X } from 'lucide-react';
 import { getGregorianDateForRamadanDay } from '../utils/dateUtils';
 import { getPortalHomePath } from '../services/authService';
 import { isUsingLiveSupabase } from '../services/dataService';
+import { useAdminNavBridge } from './AdminNavBridge';
 
 function MarkazBrandMark() {
   return (
@@ -29,6 +30,8 @@ export function PortalNavbar({ settings, auth }) {
   const [installPromptEvent, setInstallPromptEvent] = useState(null);
 
   const location = useLocation();
+  const adminNavBridge = useAdminNavBridge();
+  const adminMenuControl = adminNavBridge?.menuControl || null;
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 14);
@@ -72,17 +75,47 @@ export function PortalNavbar({ settings, auth }) {
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isDeleteAccountRoute = location.pathname.startsWith('/delete-account');
   const isPrivacyPolicyRoute = location.pathname.startsWith('/privacy-policy');
+  const showAdminMenu = isAdminRoute && Boolean(adminMenuControl);
 
   return (
     <header className="no-print sticky top-0 z-40 w-full px-3 pt-3 sm:px-6 lg:px-8">
         <div
-          className={`mx-auto flex max-w-[1260px] items-center justify-between gap-2 rounded-full px-3.5 py-2 transition-all duration-300 sm:px-6 sm:py-3 ${
+          className={`mx-auto flex max-w-[1260px] items-center justify-between gap-2 rounded-full px-3 py-2 transition-all duration-300 sm:px-6 sm:py-3 ${
             scrolled
               ? 'border border-[#DFD5C5]/95 bg-[#FAF7F1]/94 shadow-[0_14px_34px_-18px_rgba(25,24,23,0.18)] backdrop-blur-md'
               : 'border border-[#DFD5C5]/80 bg-[#FAF7F1]/88 backdrop-blur-sm'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            {showAdminMenu ? (
+              <button
+                type="button"
+                onClick={adminMenuControl.toggle}
+                aria-label={adminMenuControl.open ? 'Close admin menu' : 'Open admin menu'}
+                aria-expanded={adminMenuControl.open}
+                aria-controls="admin-nav-drawer"
+                className={`relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-all sm:h-10 sm:w-10 ${
+                  adminMenuControl.open
+                    ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
+                    : 'border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] hover:border-[#C9B9A2] hover:bg-[#E5DAC8]'
+                }`}
+              >
+                {adminMenuControl.open ? (
+                  <X className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                ) : (
+                  <Menu className="h-[18px] w-[18px]" strokeWidth={2.3} />
+                )}
+                {!adminMenuControl.open && adminMenuControl.alertCount > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E66B50] px-1 text-[9.5px] font-extrabold text-[#FAF7F1] shadow-xs ring-2 ring-[#FAF7F1] tabular-nums"
+                  >
+                    {adminMenuControl.alertCount > 99 ? '99+' : adminMenuControl.alertCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+
             <Link to={portalHome} className="shrink-0" aria-label="Markaz Sehri Home">
               <MarkazBrandMark />
             </Link>
@@ -129,9 +162,19 @@ export function PortalNavbar({ settings, auth }) {
               </>
             ) : isAdminRoute ? (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#191817] px-3 py-1.5 text-[11px] font-bold text-[#F3B34F]">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>Admin Portal</span>
+                <span
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#191817] text-[11px] font-bold text-[#F3B34F] ${
+                    showAdminMenu && installPromptEvent
+                      ? 'h-8 w-8 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5'
+                      : 'px-2.5 py-1.5 sm:px-3'
+                  }`}
+                  title="Admin Portal"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span className={showAdminMenu ? 'hidden sm:inline' : ''}>Admin Portal</span>
+                  {showAdminMenu && !installPromptEvent ? (
+                    <span className="sm:hidden">Admin</span>
+                  ) : null}
                 </span>
                 {!activePortal ? (
                   <Link

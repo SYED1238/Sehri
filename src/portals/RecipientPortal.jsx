@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Bell,
+  BellOff,
   Building2,
   CalendarDays,
   CheckCircle2,
@@ -36,6 +38,7 @@ import {
   getHostelById,
   getHostels,
   getMyGroupState,
+  getMyStudentAdminScopes,
   getUserByEmail,
   getUserCalendarAvailability,
   getUserCalendarDetails,
@@ -78,12 +81,21 @@ import {
 import { HiddenPortalsModal } from '../components/HiddenPortalsModal';
 import { DeleteAccountModal } from '../components/DeleteAccountModal';
 import { HostelsOverviewMap } from '../components/MapComponents';
+import { LiveProgressBar } from '../components/LiveProgressBar';
+import {
+  computeStudentLiveProgress,
+  disableLiveNotifications,
+  enableLiveNotifications,
+  getLiveNotificationStatus,
+  syncStudentLiveNotification,
+} from '../services/liveNotificationService';
 import { AnimatedGoogleButton } from '../components/AnimatedGoogleButton';
 import { GoogleSignInModal } from './recipient/GoogleSignInModal';
 import { GroupStayPanel } from './recipient/GroupStayPanel';
 import { HostelSelectionForm } from './recipient/HostelSelectionForm';
 import { OnboardingForm } from './recipient/OnboardingForm';
 import { RecipientCalendar } from './recipient/RecipientCalendar';
+import { StudentAdminPanel } from './recipient/StudentAdminPanel';
 
 function RiderChipAvatar({ src, name }) {
   const [failed, setFailed] = useState(false);
@@ -142,6 +154,9 @@ export function RecipientPortal() {
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
   const [activeTab, setActiveTab] = useState('calendar');
   const [clockTick, setClockTick] = useState(() => Date.now());
+  const [liveNotifState, setLiveNotifState] = useState(() =>
+    getLiveNotificationStatus('recipient')
+  );
 
   useEffect(() => {
     const tick = () => {
@@ -166,6 +181,10 @@ export function RecipientPortal() {
   const recipientSession = auth.recipientSession;
   const userRecord = recipientSession ? getUserByEmail(recipientSession.email) : null;
   const groupState = recipientSession ? getMyGroupState(recipientSession.email) : null;
+  const studentAdminScopes =
+    recipientSession && userRecord?.status === 'approved'
+      ? getMyStudentAdminScopes(recipientSession.email)
+      : [];
   const approvedHostels = getHostels({ status: 'approved' });
   const assignedHostel = userRecord?.hostel_id ? getHostelById(userRecord.hostel_id) : null;
   const parentHostel = assignedHostel?.parent_hostel_id
@@ -201,6 +220,90 @@ export function RecipientPortal() {
   const rawDispatchStatus = String(todayDispatch?.status || 'preparing').toLowerCase();
   const normalizedDispatchStatus =
     rawDispatchStatus === 'completed' ? 'delivered' : rawDispatchStatus;
+  const studentLiveRider =
+    (normalizedDispatchStatus === 'taken' || normalizedDispatchStatus === 'delivered') &&
+    todayDispatch?.assigned_rider
+      ? todayDispatch.assigned_rider
+      : null;
+  const studentLiveAvailability =
+    userRecord?.status === 'approved' ? getUserCalendarAvailability(userRecord.id) : null;
+  const studentLiveDayDetails =
+    userRecord?.status === 'approved' ? getUserCalendarDetails(userRecord.id) : null;
+  const studentAvailableToday = studentLiveAvailability
+    ? studentLiveAvailability[currentDay] !== false
+    : false;
+  const studentTodayDetail = studentLiveDayDetails?.[currentDay] || {};
+  const studentEffectiveCountToday =
+    studentAvailableToday &&
+    studentTodayDetail.requestedCount !== null &&
+    studentTodayDetail.requestedCount !== undefined
+      ? studentTodayDetail.requestedCount
+      : userRecord?.people_count || 0;
+  const studentLiveEligible = Boolean(
+    userRecord?.status === 'approved' &&
+      assignedHostel?.id &&
+      studentAvailableToday &&
+      !(userRecord.role === 'guide' && studentEffectiveCountToday === 0)
+  );
+  const studentLiveProgress = computeStudentLiveProgress(normalizedDispatchStatus);
+
+  // Sync live Sehri delivery bar notification (Recipient only; cleared if skipped/unapproved/signed out)
+  useEffect(() => {
+    if (auth.resolving) return;
+    if (!userRecord || userRecord.status !== 'approved') {
+      void syncStudentLiveNotification({ eligible: false });
+      return;
+    }
+    void syncStudentLiveNotification({
+      hostel: assignedHostel,
+      dispatch: todayDispatch,
+      deliveryStartTime: settings.delivery_start_time || '03:30',
+      assignedRider: studentLiveRider,
+      eligible: studentLiveEligible,
+    });
+  }, [
+    auth.resolving,
+    userRecord?.id,
+    userRecord?.status,
+    assignedHostel?.id,
+    assignedHostel?.name,
+    normalizedDispatchStatus,
+    settings.delivery_start_time,
+    studentLiveRider?.full_name,
+    studentLiveEligible,
+    liveNotifState.active,
+  ]);
+
+  const handleToggleLiveBar = async () => {
+    if (liveNotifState.active) {
+      await disableLiveNotifications('recipient');
+      setLiveNotifState(getLiveNotificationStatus('recipient'));
+      showToast('Live status notification bar turned off.', { type: 'amber' });
+      return;
+    }
+    const res = await enableLiveNotifications('recipient');
+    const nextState = getLiveNotificationStatus('recipient');
+    setLiveNotifState(nextState);
+    if (!res.ok) {
+      showToast(res.error || 'Could not enable live notifications.', { type: 'amber' });
+      return;
+    }
+    await syncStudentLiveNotification({
+      hostel: assignedHostel,
+      dispatch: todayDispatch,
+      deliveryStartTime: settings.delivery_start_time || '03:30',
+      assignedRider: studentLiveRider,
+      eligible: studentLiveEligible,
+      force: true,
+    });
+    showToast('Live Sehri notification bar enabled!', { type: 'success' });
+  };
+
+  useEffect(() => {
+    if (activeTab === 'manage' && studentAdminScopes.length === 0 && !auth.resolving) {
+      setActiveTab('calendar');
+    }
+  }, [activeTab, studentAdminScopes.length, auth.resolving]);
 
   // Fallback visibility-aware poll so students always receive dispatch updates without manual refresh
   useEffect(() => {
@@ -1106,6 +1209,9 @@ export function RecipientPortal() {
 
   const navItems = [
     { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+    ...(studentAdminScopes.length > 0
+      ? [{ id: 'manage', label: 'Manage', icon: ShieldCheck }]
+      : []),
     ...(isActiveGroupMember
       ? [{ id: 'group', label: 'Group Stay', icon: Users }]
       : [{ id: 'hostel', label: 'My Hostel', icon: Building2 }]),
@@ -1149,6 +1255,17 @@ export function RecipientPortal() {
                         : 'Student • 1 meal'
                   }
                 />
+                {studentAdminScopes.length > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#17593A]">
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>
+                      Student Admin
+                      {studentAdminScopes.length === 1
+                        ? ` • ${studentAdminScopes[0].scope_name}`
+                        : ` • ${studentAdminScopes.length} scopes`}
+                    </span>
+                  </span>
+                ) : null}
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
@@ -1294,6 +1411,29 @@ export function RecipientPortal() {
                       Delivered
                     </span>
                   ) : null}
+                  {liveNotifState.supported ? (
+                    <button
+                      type="button"
+                      onClick={handleToggleLiveBar}
+                      title={
+                        liveNotifState.active
+                          ? 'Turn off live notification bar'
+                          : 'Show live Sehri status in notification bar'
+                      }
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase transition ${
+                        liveNotifState.active
+                          ? 'bg-[#10B981]/25 text-[#A7F3D0] ring-1 ring-[#34D399]/50 hover:bg-[#10B981]/35'
+                          : 'bg-white/12 text-[#FAF7F1]/85 ring-1 ring-white/20 hover:bg-white/20'
+                      }`}
+                    >
+                      {liveNotifState.active ? (
+                        <Bell className="h-2.5 w-2.5" />
+                      ) : (
+                        <BellOff className="h-2.5 w-2.5" />
+                      )}
+                      <span>{liveNotifState.active ? 'Live Bar On' : 'Live Bar'}</span>
+                    </button>
+                  ) : null}
                 </div>
                 <p className="font-display text-base font-extrabold leading-snug text-[#FAF7F1]">
                   {dispatchStatus === 'delivered'
@@ -1347,6 +1487,8 @@ export function RecipientPortal() {
               </span>
             </div>
 
+            <LiveProgressBar progress={studentLiveProgress} dark={true} compact={true} />
+
             {assignedRider ? (
               <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[16px] border border-white/15 bg-white/10 p-3">
                 <div className="flex min-w-0 items-center gap-2.5">
@@ -1393,6 +1535,15 @@ export function RecipientPortal() {
           onSetGuideCount={handleSetGuideCount}
         />
       )}
+
+      {activeTab === 'manage' && studentAdminScopes.length > 0 ? (
+        <StudentAdminPanel
+          scopes={studentAdminScopes}
+          settings={settings}
+          userEmail={recipientSession.email}
+          onNotify={(msg, type = 'success') => showToast(msg, { type })}
+        />
+      ) : null}
 
       {activeTab === 'group' && isActiveGroupMember ? (
         <GroupStayPanel

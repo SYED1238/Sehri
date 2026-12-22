@@ -8,6 +8,7 @@ import {
   MapPin,
   Phone,
   Plus,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
@@ -38,6 +39,7 @@ const EMPTY_FORM = {
 export function AdminHostelsTab({
   summary,
   users,
+  studentAdminAssignments = [],
   canManage = true,
   onCreateHostel,
   onUpdateHostel,
@@ -291,6 +293,9 @@ export function AdminHostelsTab({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         {summary.rows.map(({ hostel, parentHostel, approvedResidents, packagesToPack, dispatch }) => {
           const assignedCount = users.filter((u) => u.hostel_id === hostel.id).length;
+          const hostelAdminCount = studentAdminAssignments.filter(
+            (a) => a.status === 'active' && a.scope_type === 'hostel' && a.scope_id === hostel.id
+          ).length;
           const isSub = Boolean(parentHostel);
           const isPrivateGroup = isGroupPrivateLocation(hostel);
           const meta = parseHostelMeta(hostel);
@@ -326,6 +331,14 @@ export function AdminHostelsTab({
                         {isPrivateGroup ? (
                           <span className="rounded-full bg-[#191817] px-2 py-0.5 text-[10px] font-extrabold text-[#F3B34F]">
                             Private Group
+                          </span>
+                        ) : null}
+                        {hostelAdminCount > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-[#EAF6EF] px-2 py-0.5 text-[10px] font-extrabold text-[#17593A]">
+                            <ShieldCheck className="h-3 w-3" />
+                            <span>
+                              {hostelAdminCount} Student Admin{hostelAdminCount === 1 ? '' : 's'}
+                            </span>
                           </span>
                         ) : null}
                         {meta.badgeLabel && meta.badgeLabel !== 'Hostel' ? (

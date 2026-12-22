@@ -1,4 +1,5 @@
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
+import { clearAllLiveNotifications } from './liveNotificationService.js';
 import {
   clearDataServiceCaches,
   clearGoogleOAuthCache,
@@ -919,6 +920,7 @@ export function signInWithGoogle({ email, full_name }) {
 }
 
 export async function signOutRecipient() {
+  void clearAllLiveNotifications();
   clearDataServiceCaches();
   clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {
@@ -1201,6 +1203,7 @@ export function getAdminPortalAuthUser() {
 }
 
 export async function signOutAdmin() {
+  void clearAllLiveNotifications();
   clearDataServiceCaches();
   clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {
@@ -1246,6 +1249,7 @@ export function getActiveRiderAuthUser() {
 }
 
 export async function signOutRider() {
+  void clearAllLiveNotifications();
   clearDataServiceCaches();
   clearStoredOAuthTarget();
   if (supabase && liveSupabaseUser) {

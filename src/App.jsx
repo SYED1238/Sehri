@@ -1,6 +1,7 @@
 import React, { Component, Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ToastProvider } from './components/ToastProvider';
+import { AdminNavProvider } from './components/AdminNavBridge';
 import { PortalNavbar } from './components/PortalNavbar';
 import { PlatformGate } from './components/PlatformGate';
 import { useMarkazState } from './hooks/useMarkazState';
@@ -165,7 +166,9 @@ export default function App() {
     <RootErrorBoundary>
       <BrowserRouter>
         <ToastProvider>
-          <AppShell />
+          <AdminNavProvider>
+            <AppShell />
+          </AdminNavProvider>
         </ToastProvider>
       </BrowserRouter>
     </RootErrorBoundary>

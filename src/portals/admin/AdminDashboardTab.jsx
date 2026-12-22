@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -285,12 +285,32 @@ export function AdminDashboardTab({
   settings,
   summary,
   canManage = true,
+  requestedSection = null,
+  onSectionChange,
   onSendHostelToReady,
   onReleaseDispatch,
   onReopenDeliveredDispatch,
   onOpenApprovals,
 }) {
-  const [section, setSection] = useState('preparing'); // 'preparing' | 'ready' | 'delivered'
+  const [section, setSectionState] = useState(
+    requestedSection === 'ready' || requestedSection === 'delivered'
+      ? requestedSection
+      : 'preparing'
+  ); // 'preparing' | 'ready' | 'delivered'
+  const setSection = (nextSection) => {
+    setSectionState(nextSection);
+    onSectionChange?.(nextSection);
+  };
+
+  useEffect(() => {
+    if (
+      requestedSection === 'preparing' ||
+      requestedSection === 'ready' ||
+      requestedSection === 'delivered'
+    ) {
+      setSectionState(requestedSection);
+    }
+  }, [requestedSection]);
   const [busyHostelId, setBusyHostelId] = useState('');
   const [releaseModal, setReleaseModal] = useState(null); // row
   const [releaseReason, setReleaseReason] = useState('');
@@ -395,14 +415,14 @@ export function AdminDashboardTab({
     <div className="space-y-5">
       {/* Day Selector Bar */}
       <div className="glass-card rounded-[26px] p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#EDE5D8] text-[#E66B50]">
+        <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-start gap-3 sm:items-center">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#E66B50] sm:h-11 sm:w-11">
               <Calendar className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-base font-extrabold text-[#191817] sm:text-lg">
+                <h2 className="font-display text-base leading-snug font-extrabold text-[#191817] sm:text-lg">
                   Ramadan Day {selectedDay} Kitchen Plan
                 </h2>
                 {isToday ? (
@@ -419,11 +439,11 @@ export function AdminDashboardTab({
                   </span>
                 ) : null}
               </div>
-              <p className="text-xs font-medium text-[#5C544D]">
+              <p className="text-xs leading-relaxed font-medium text-[#5C544D]">
                 {dateInfo.fullLabel} • Safety buffer: +{summary.bufferPercentage}%
                 {summary.cycleDate ? ` • Cycle: ${summary.cycleDate}` : ''}
               </p>
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] font-bold">
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${
                     deliveryWindow.active
@@ -431,86 +451,90 @@ export function AdminDashboardTab({
                       : 'bg-[#F5F0E7] text-[#5C544D]'
                   }`}
                 >
-                  <Truck className="h-3 w-3" />
+                  <Truck className="h-3 w-3 shrink-0" />
                   <span>
                     {deliveryWindow.active ? 'Delivery Active • ' : 'Delivery '}
                     {formatTime12h(settings.delivery_start_time || '03:30')}
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#EDE5D8] px-2.5 py-0.5 text-[#5C544D]">
-                  <RotateCcw className="h-3 w-3 text-[#E66B50]" />
+                  <RotateCcw className="h-3 w-3 shrink-0 text-[#E66B50]" />
                   <span>Resets {formatTime12h(settings.dispatch_reset_time || '06:00')} IST</span>
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectDay(currentDay);
-                onSelectCycleDate?.(null);
-              }}
-              className={`cursor-pointer rounded-full px-4 py-2 text-xs font-bold transition ${
-                selectedDay === currentDay && !selectedCycleDate
-                  ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
-                  : 'border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] hover:bg-[#E5DAC8]'
-              }`}
-            >
-              Today (Day {currentDay})
-            </button>
-            {currentDay < 30 ? (
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
               <button
                 type="button"
                 onClick={() => {
-                  onSelectDay(currentDay + 1);
+                  onSelectDay(currentDay);
                   onSelectCycleDate?.(null);
                 }}
-                className={`cursor-pointer rounded-full px-4 py-2 text-xs font-bold transition ${
-                  selectedDay === currentDay + 1
+                className={`cursor-pointer rounded-full px-3.5 py-2 text-center text-xs font-bold transition sm:px-4 ${
+                  selectedDay === currentDay && !selectedCycleDate
                     ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
                     : 'border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] hover:bg-[#E5DAC8]'
                 }`}
               >
-                Tomorrow (Day {currentDay + 1})
+                Today (Day {currentDay})
               </button>
-            ) : null}
-            <select
-              aria-label="Select Ramadan Day"
-              value={selectedDay}
-              onChange={(e) => {
-                onSelectDay(Number(e.target.value));
-                onSelectCycleDate?.(null);
-              }}
-              className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none"
-            >
-              {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => {
-                const dInfo = getGregorianDateForRamadanDay(settings.ramadan_start_date, d);
-                return (
-                  <option key={d} value={d}>
-                    Day {d} — {dInfo.shortLabel}
-                    {d === currentDay ? ' (Today)' : ''}
-                  </option>
-                );
-              })}
-            </select>
-
-            {dayCycles.length > 1 ? (
+              {currentDay < 30 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectDay(currentDay + 1);
+                    onSelectCycleDate?.(null);
+                  }}
+                  className={`cursor-pointer rounded-full px-3.5 py-2 text-center text-xs font-bold transition sm:px-4 ${
+                    selectedDay === currentDay + 1
+                      ? 'bg-[#191817] text-[#FAF7F1] shadow-sm'
+                      : 'border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] hover:bg-[#E5DAC8]'
+                  }`}
+                >
+                  Tomorrow (Day {currentDay + 1})
+                </button>
+              ) : null}
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <select
-                aria-label="Select Dispatch Cycle"
-                value={selectedCycleDate || summary.cycleDate || ''}
-                onChange={(e) => onSelectCycleDate?.(e.target.value || null)}
-                className="rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none"
+                aria-label="Select Ramadan Day"
+                value={selectedDay}
+                onChange={(e) => {
+                  onSelectDay(Number(e.target.value));
+                  onSelectCycleDate?.(null);
+                }}
+                className="w-full rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none sm:w-auto"
               >
-                {dayCycles.map((cyc) => (
-                  <option key={`${cyc.ramadan_day}:${cyc.cycle_date}`} value={cyc.cycle_date}>
-                    Cycle {cyc.cycle_date}
-                    {cyc.is_current ? ' (Active)' : ' (History)'}
-                  </option>
-                ))}
+                {Array.from({ length: 30 }, (_, i) => i + 1).map((d) => {
+                  const dInfo = getGregorianDateForRamadanDay(settings.ramadan_start_date, d);
+                  return (
+                    <option key={d} value={d}>
+                      Day {d} — {dInfo.shortLabel}
+                      {d === currentDay ? ' (Today)' : ''}
+                    </option>
+                  );
+                })}
               </select>
-            ) : null}
+
+              {dayCycles.length > 1 ? (
+                <select
+                  aria-label="Select Dispatch Cycle"
+                  value={selectedCycleDate || summary.cycleDate || ''}
+                  onChange={(e) => onSelectCycleDate?.(e.target.value || null)}
+                  className="w-full rounded-full border border-[#DFD5C5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-bold text-[#191817] focus:border-[#E66B50] focus:outline-none sm:w-auto"
+                >
+                  {dayCycles.map((cyc) => (
+                    <option key={`${cyc.ramadan_day}:${cyc.cycle_date}`} value={cyc.cycle_date}>
+                      Cycle {cyc.cycle_date}
+                      {cyc.is_current ? ' (Active)' : ' (History)'}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
@@ -518,61 +542,61 @@ export function AdminDashboardTab({
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="glass-card fb-hover-card rounded-[24px] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[10px] leading-tight font-bold tracking-[0.11em] text-[#5C544D] uppercase sm:text-[10.5px]">
               Active Today
             </span>
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
               <UserCheck className="h-4 w-4" />
             </span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-[#191817] tabular-nums sm:text-3xl">
             {summary.totalActiveToday}
           </p>
-          <p className="mt-0.5 text-[11px] text-[#5C544D] tabular-nums">
+          <p className="mt-0.5 text-[11px] leading-snug text-[#5C544D] tabular-nums">
             of {summary.totalApprovedResidents} approved residents
           </p>
         </div>
 
         <div className="fb-dark-coral-gradient fb-hover-card rounded-[24px] p-4 text-[#FAF7F1] shadow-[0_18px_36px_-20px_rgba(230,107,80,0.65)] sm:p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-bold tracking-[0.12em] text-[#F3B34F] uppercase">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[10px] leading-tight font-bold tracking-[0.11em] text-[#F3B34F] uppercase sm:text-[10.5px]">
               Packages to Cook
             </span>
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FAF7F1]/15 text-[#F3B34F]">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FAF7F1]/15 text-[#F3B34F]">
               <ChefHat className="h-4 w-4" />
             </span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-[#FAF7F1] tabular-nums sm:text-3xl">
             {summary.totalPackagesToCook}
           </p>
-          <p className="mt-0.5 text-[11px] text-[#FAF7F1]/80 tabular-nums">
+          <p className="mt-0.5 text-[11px] leading-snug text-[#FAF7F1]/80 tabular-nums">
             Includes +{summary.bufferPercentage}% buffer (
             {Math.max(0, summary.totalPackagesToCook - summary.totalActiveToday)} extra)
           </p>
         </div>
 
         <div className="glass-subtle fb-hover-card rounded-[24px] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[10px] leading-tight font-bold tracking-[0.11em] text-[#5C544D] uppercase sm:text-[10.5px]">
               Skipped Today
             </span>
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FAF7F1] text-[#5C544D]">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FAF7F1] text-[#5C544D]">
               <UserMinus className="h-4 w-4" />
             </span>
           </div>
           <p className="mt-2 font-display text-2xl font-extrabold text-[#191817] tabular-nums sm:text-3xl">
             {summary.totalSkippedToday}
           </p>
-          <p className="mt-0.5 text-[11px] text-[#5C544D]">Toggled OFF by recipients</p>
+          <p className="mt-0.5 text-[11px] leading-snug text-[#5C544D]">Toggled OFF by recipients</p>
         </div>
 
         <div className="glass-card fb-hover-card rounded-[24px] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[10px] leading-tight font-bold tracking-[0.11em] text-[#5C544D] uppercase sm:text-[10.5px]">
               Hostels &amp; Queue
             </span>
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFF2EE] text-[#E66B50]">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#FFF2EE] text-[#E66B50]">
               <Building2 className="h-4 w-4" />
             </span>
           </div>
@@ -611,7 +635,10 @@ export function AdminDashboardTab({
       ) : null}
 
       {/* EXACTLY THREE PRIMARY KITCHEN DISPATCH SECTIONS */}
-      <section className="glass-card rounded-[28px] p-4 sm:p-6 space-y-5">
+      <section
+        id="kitchen-dispatch-board"
+        className="glass-card scroll-mt-24 rounded-[28px] p-4 sm:p-6 space-y-5"
+      >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="font-display text-base font-extrabold text-[#191817] sm:text-lg">

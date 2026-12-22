@@ -38,23 +38,39 @@ export function HostelSelectionForm({
   );
 
   const [hostelState, setHostelState] = useState(() => {
-    const startMode =
-      initialMode === 'beside' || initialMode === 'new' || initialMode === 'group'
-        ? initialMode
-        : initialHostel?.status === 'rejected' &&
-            (initialHostel.location_scope || 'directory') === 'directory'
-          ? initialHostel.parent_hostel_id
-            ? 'beside'
-            : 'new'
-          : 'existing';
+    const isRejectedHostel =
+      initialHostel?.status === 'rejected' &&
+      (initialHostel.location_scope || 'directory') === 'directory';
+    const isRejectedBesideHostel = Boolean(isRejectedHostel && initialHostel.parent_hostel_id);
+    const hasRejectedGroup = groupState?.group?.status === 'rejected';
+    const hasRejectedJoin = groupState?.latest_join_request?.status === 'rejected';
+
+    let startMode = 'existing';
+    let startSingleLocationType = 'independent';
+
+    if (initialMode === 'beside') {
+      startMode = 'new';
+      startSingleLocationType = 'beside';
+    } else if (initialMode === 'new') {
+      startMode = 'new';
+    } else if (initialMode === 'create_group') {
+      startMode = 'create_group';
+    } else if (initialMode === 'join_group') {
+      startMode = 'join_group';
+    } else if (initialMode === 'group') {
+      startMode = hasRejectedGroup ? 'create_group' : hasRejectedJoin ? 'join_group' : 'join_group';
+    } else if (isRejectedHostel) {
+      startMode = 'new';
+      startSingleLocationType = isRejectedBesideHostel ? 'beside' : 'independent';
+    }
 
     const hasInitialRejectedCoords =
       initialHostel?.status === 'rejected' &&
       isValidLatLng(initialHostel.lat, initialHostel.lng);
 
     return {
-      hostelMode: startMode,
-      besideStayType: 'individual', // 'individual' | 'group'
+      hostelMode: startMode, // 'existing' | 'join_group' | 'create_group' | 'new'
+      singleLocationType: startSingleLocationType, // 'independent' | 'beside'
       searchQuery: '',
       selectedHostelId:
         profileUser?.hostel_id && approvedHostels.some((h) => h.id === profileUser.hostel_id)
@@ -127,8 +143,8 @@ export function HostelSelectionForm({
 
     // Group creation & join handle their own validated submit actions
     if (
-      hostelState.hostelMode === 'group' ||
-      (hostelState.hostelMode === 'beside' && hostelState.besideStayType === 'group')
+      hostelState.hostelMode === 'join_group' ||
+      hostelState.hostelMode === 'create_group'
     ) {
       return;
     }
@@ -136,7 +152,7 @@ export function HostelSelectionForm({
     if (hostelState.hostelMode === 'existing') {
       if (!hostelState.selectedHostelId) {
         setHostelError(
-          'Please select an approved hostel from the list or map, or switch to Beside / Single Person / Group Stay.'
+          'Please select an approved hostel from the list or map, or switch to Join Group / Create.'
         );
         return;
       }
@@ -162,7 +178,9 @@ export function HostelSelectionForm({
       newHostelLandmark: true,
     });
 
-    if (hostelState.hostelMode === 'beside' && !hostelState.parentHostelId) {
+    const isSingleBeside =
+      hostelState.hostelMode === 'new' && hostelState.singleLocationType === 'beside';
+    if (isSingleBeside && !hostelState.parentHostelId) {
       setHostelError('Please choose which approved hostel you stay beside.');
       return;
     }
@@ -197,8 +215,7 @@ export function HostelSelectionForm({
           landmark: hostelState.newHostelLandmark.trim(),
           pickup_phone: hostelState.newHostelPhone.trim() || baseProfile.phone,
           pickup_phone_2: hostelState.newHostelPhone2.trim(),
-          parent_hostel_id:
-            hostelState.hostelMode === 'beside' ? hostelState.parentHostelId : null,
+          parent_hostel_id: isSingleBeside ? hostelState.parentHostelId : null,
           notes: encodeHostelNotes(
             hostelState.locationCategory,
             hostelState.customLocationType,

@@ -1,0 +1,15 @@
+<resources>
+    <!-- Live Sehri Delivery & Rider Dispatch Notification Colors (Dark) -->
+    <color name="sehri_notif_preparing">#FB923C</color>
+    <color name="sehri_notif_dispatch">#FBBF24</color>
+    <color name="sehri_notif_delivered">#34D399</color>
+    <color name="sehri_notif_title">#FAF7F1</color>
+    <color name="sehri_notif_subtitle">#D6CEC4</color>
+    <color name="sehri_notif_label_muted">#9C9288</color>
+    <color name="sehri_notif_progress_bg">#3A3530</color>
+    <color name="sehri_notif_badge_bg_preparing">#3D2212</color>
+    <color name="sehri_notif_badge_bg_dispatch">#3B2C10</color>
+    <color name="sehri_notif_badge_bg_delivered">#123426</color>
+    <color name="sehri_notif_endpoint_tint">#B8AFA5</color>
+    <color name="sehri_notif_brand">#F07B60</color>
+</resources>

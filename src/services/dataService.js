@@ -2,6 +2,7 @@ import { createInitialSeedData } from '../data/seedData.js';
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from '../lib/supabaseClient.js';
 import {
   getCurrentIstCycleDate,
+  getDayToggleEligibility,
   getLastDispatchRenewalMs,
   isDispatchRenewed,
   normalizeDispatchStatus,
@@ -245,6 +246,9 @@ function saveRecipientBundleSnapshot(authUserId, cache) {
     user: linkedUser,
     assignedHostel,
     myGroupState: cache?.myGroupState || EMPTY_GROUP_STATE,
+    myStudentAdminScopes: Array.isArray(cache?.myStudentAdminScopes)
+      ? cache.myStudentAdminScopes
+      : [],
     overrides: Array.isArray(cache?.availability_overrides) ? cache.availability_overrides : [],
     dispatches: Array.isArray(cache?.daily_dispatches) ? cache.daily_dispatches : [],
     currentRamadanDay: Number(cache?.app_settings?.current_ramadan_day) || 14,
@@ -271,6 +275,9 @@ function readRecipientBundleSnapshot(authUserId, expectedDay) {
     user,
     assignedHostel: entry.data.assignedHostel || null,
     myGroupState: gState,
+    myStudentAdminScopes: Array.isArray(entry.data.myStudentAdminScopes)
+      ? entry.data.myStudentAdminScopes
+      : [],
     overrides: Array.isArray(entry.data.overrides) ? entry.data.overrides : [],
     dispatches: Array.isArray(entry.data.dispatches) ? entry.data.dispatches : [],
     ts: entry.ts,
@@ -346,6 +353,9 @@ let remoteCache = {
   group_memberships: [],
   group_join_requests: [],
   myGroupState: { ...EMPTY_GROUP_STATE },
+  student_admin_assignments: [],
+  student_admin_audit_logs: [],
+  myStudentAdminScopes: [],
   availability_overrides: [],
   daily_dispatches: [],
   rider_profiles: [],
@@ -766,6 +776,14 @@ function readLocalDb() {
     }
     if (!Array.isArray(parsed.group_join_requests)) {
       parsed.group_join_requests = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.student_admin_assignments)) {
+      parsed.student_admin_assignments = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.student_admin_audit_logs)) {
+      parsed.student_admin_audit_logs = [];
       migrated = true;
     }
     if (!Array.isArray(parsed.rider_profiles)) {
@@ -1735,6 +1753,7 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       admProfilesRes,
       admPermsRes,
       admAuditRes,
+      studentAdminOverviewRes,
     ] = await Promise.all([
       isMaster
         ? supabase
@@ -1817,6 +1836,9 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
             .order('created_at', { ascending: false })
             .limit(500)
         : emptyArr,
+      canViewUsers || canViewGroups
+        ? supabase.rpc('admin_get_student_admin_overview')
+        : emptyObj,
     ]);
 
     if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
@@ -1842,6 +1864,18 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
     }
     if (!admAuditRes.error && Array.isArray(admAuditRes.data)) {
       wave2Patch.admin_audit_logs = admAuditRes.data;
+    }
+    if (!studentAdminOverviewRes?.error && studentAdminOverviewRes?.data) {
+      wave2Patch.student_admin_assignments = Array.isArray(
+        studentAdminOverviewRes.data.assignments
+      )
+        ? studentAdminOverviewRes.data.assignments
+        : [];
+      wave2Patch.student_admin_audit_logs = Array.isArray(
+        studentAdminOverviewRes.data.recent_logs
+      )
+        ? studentAdminOverviewRes.data.recent_logs
+        : [];
     }
     if (!delRes.error && Array.isArray(delRes.data)) {
       wave2Patch.deletion_requests = delRes.data;
@@ -2005,6 +2039,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
         group_memberships: [],
         group_join_requests: [],
         myGroupState: { ...EMPTY_GROUP_STATE },
+        student_admin_assignments: [],
+        student_admin_audit_logs: [],
+        myStudentAdminScopes: [],
         availability_overrides: [],
         daily_dispatches: [],
         rider_profiles: [],
@@ -2083,6 +2120,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
           group_memberships: [],
           group_join_requests: [],
           myGroupState: cachedRecipient.myGroupState || { ...EMPTY_GROUP_STATE },
+          myStudentAdminScopes: Array.isArray(cachedRecipient.myStudentAdminScopes)
+            ? cachedRecipient.myStudentAdminScopes
+            : [],
           availability_overrides: cachedRecipient.overrides,
           daily_dispatches: cachedRecipient.dispatches,
           deletion_requests: [],
@@ -2113,6 +2153,7 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
     let linkedUser = null;
     let assignedHostel = null;
     let prefetchedGroupState = null;
+    let prefetchedStudentAdminScopes = null;
     let prefetchedOverrides = null;
     let prefetchedDispatches = null;
     let publicHostels = hasFreshPublicHostels && !isAdminHint ? cachedHostelsEntry.data : null;
@@ -2133,6 +2174,9 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
         linkedUser = normalizeUserRecord(bootRes.data.user);
         assignedHostel = bootRes.data.assigned_hostel || null;
         prefetchedGroupState = bootRes.data.group_state || null;
+        prefetchedStudentAdminScopes = Array.isArray(bootRes.data.student_admin_scopes)
+          ? bootRes.data.student_admin_scopes
+          : null;
         prefetchedOverrides = Array.isArray(bootRes.data.overrides) ? bootRes.data.overrides : [];
         prefetchedDispatches = Array.isArray(bootRes.data.dispatches) ? bootRes.data.dispatches : [];
         linkedAuthUserId = authUid;
@@ -2354,6 +2398,16 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
       }
       nextCache.availability_overrides = prefetchedOverrides || [];
       nextCache.daily_dispatches = prefetchedDispatches || [];
+      if (Array.isArray(prefetchedStudentAdminScopes)) {
+        nextCache.myStudentAdminScopes = prefetchedStudentAdminScopes;
+      } else if (linkedUser && linkedUser.status === 'approved') {
+        const saRes = await supabase.rpc('get_my_student_admin_scopes');
+        if (myGen !== refreshGeneration) return;
+        nextCache.myStudentAdminScopes =
+          !saRes.error && Array.isArray(saRes.data) ? saRes.data : [];
+      } else {
+        nextCache.myStudentAdminScopes = [];
+      }
     } else {
       if (linkedUser && groupSchemaReady) {
         const gsRes = await supabase.rpc('get_my_group_state');
@@ -2415,6 +2469,14 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
       } else {
         nextCache.availability_overrides = [];
         nextCache.daily_dispatches = [];
+      }
+      if (linkedUser && linkedUser.status === 'approved') {
+        const saRes = await supabase.rpc('get_my_student_admin_scopes');
+        if (myGen !== refreshGeneration) return;
+        nextCache.myStudentAdminScopes =
+          !saRes.error && Array.isArray(saRes.data) ? saRes.data : [];
+      } else {
+        nextCache.myStudentAdminScopes = [];
       }
     }
 
@@ -8157,6 +8219,9 @@ export async function revokeAccount({ targetType, targetId, reason, _localActorE
             ? { ...u, status: 'revoked', revoked_at: new Date().toISOString(), revocation_reason: cleanReason }
             : u
         ),
+        student_admin_assignments: (remoteCache.student_admin_assignments || []).filter(
+          (a) => a.user_id !== targetId
+        ),
       };
     } else if (cleanType === 'rider') {
       const [ridersRes, rAuditRes] = await Promise.all([
@@ -8225,6 +8290,11 @@ export async function revokeAccount({ targetType, targetId, reason, _localActorE
     ...db,
     users: (db.users || []).map((u) =>
       u.id === targetId ? { ...u, status: 'revoked', revoked_at: nowIso, revocation_reason: cleanReason } : u
+    ),
+    student_admin_assignments: (db.student_admin_assignments || []).map((a) =>
+      a.user_id === targetId && a.status === 'active'
+        ? { ...a, status: 'removed', removed_at: nowIso, removed_by_email: 'system_status_change' }
+        : a
     ),
     admin_audit_logs: appendLocalAdminAudit(db, {
       actor_user_id: actor.user_id, actor_email: actor.email, actor_role: actor.role,
@@ -8342,4 +8412,747 @@ export async function reinstateAccount({ targetType, targetId, reason = '', perm
     }),
   });
   return { ok: true, status: 'approved' };
+}
+
+// ============================================================================
+// DELEGATED STUDENT ADMIN (HOSTEL / GROUP)
+// ============================================================================
+
+function enrichLocalStudentAdminAssignments(db) {
+  const usersById = new Map((db.users || []).map((u) => [u.id, u]));
+  const hostelsById = new Map((db.hostels || []).map((h) => [h.id, h]));
+  const groupsById = new Map((db.stay_groups || []).map((g) => [g.id, g]));
+  const memberships = db.group_memberships || [];
+  return (db.student_admin_assignments || [])
+    .filter((a) => a.status === 'active')
+    .map((a) => {
+      const u = usersById.get(a.user_id);
+      if (!u) return null;
+      const scopeObj =
+        a.scope_type === 'hostel' ? hostelsById.get(a.hostel_id) : groupsById.get(a.group_id);
+      const scopeId = a.scope_type === 'hostel' ? a.hostel_id : a.group_id;
+      const isActiveMember =
+        a.scope_type === 'group'
+          ? memberships.some(
+              (gm) => gm.group_id === a.group_id && gm.user_id === a.user_id && gm.status === 'active'
+            )
+          : u.hostel_id === a.hostel_id;
+      return {
+        ...a,
+        scope_id: scopeId,
+        scope_name:
+          a.scope_type === 'hostel' ? scopeObj?.name || '' : scopeObj?.group_name || '',
+        group_code: a.scope_type === 'group' ? scopeObj?.group_code || null : null,
+        scope_status: scopeObj?.status || '',
+        student_name: u.full_name,
+        student_email: u.email,
+        student_phone: u.phone || '',
+        student_id_code: u.student_id || '',
+        room_number: u.room_number || '',
+        user_status: u.status,
+        user_hostel_id: u.hostel_id,
+        is_active_member: isActiveMember,
+      };
+    })
+    .filter(Boolean)
+    .sort((x, y) => {
+      if (x.scope_type !== y.scope_type) return x.scope_type.localeCompare(y.scope_type);
+      if (x.scope_name !== y.scope_name) return x.scope_name.localeCompare(y.scope_name);
+      return String(x.student_name || '').localeCompare(String(y.student_name || ''));
+    });
+}
+
+function getLocalUserStudentAdminScopes(db, userEmail = null) {
+  const cleanEmail = String(userEmail || remoteCache.currentAuthEmail || '')
+    .trim()
+    .toLowerCase();
+  if (!cleanEmail) return [];
+  const actor = (db.users || []).find(
+    (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.status === 'approved'
+  );
+  if (!actor) return [];
+  const hostelsById = new Map((db.hostels || []).map((h) => [h.id, h]));
+  const groupsById = new Map((db.stay_groups || []).map((g) => [g.id, g]));
+  const memberships = db.group_memberships || [];
+  return (db.student_admin_assignments || [])
+    .filter((a) => a.user_id === actor.id && a.status === 'active')
+    .map((a) => {
+      if (a.scope_type === 'hostel') {
+        const h = hostelsById.get(a.hostel_id);
+        if (!h || h.status !== 'approved' || isGroupPrivateLocation(h)) return null;
+        const studentCount = (db.users || []).filter(
+          (u) => u.hostel_id === h.id && u.status === 'approved'
+        ).length;
+        return {
+          assignment_id: a.id,
+          scope_type: 'hostel',
+          scope_id: h.id,
+          scope_name: h.name,
+          group_code: null,
+          scope_status: h.status,
+          location_hostel_id: h.id,
+          student_count: studentCount,
+          assigned_at: a.assigned_at,
+        };
+      }
+      const g = groupsById.get(a.group_id);
+      if (!g || !['approved', 'suspended'].includes(g.status)) return null;
+      const memberIds = new Set(
+        memberships
+          .filter((gm) => gm.group_id === g.id && gm.status === 'active')
+          .map((gm) => gm.user_id)
+      );
+      const studentCount = (db.users || []).filter(
+        (u) => memberIds.has(u.id) && u.status === 'approved'
+      ).length;
+      return {
+        assignment_id: a.id,
+        scope_type: 'group',
+        scope_id: g.id,
+        scope_name: g.group_name,
+        group_code: g.group_code || null,
+        scope_status: g.status,
+        location_hostel_id: g.location_hostel_id,
+        student_count: studentCount,
+        assigned_at: a.assigned_at,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (a.scope_type !== b.scope_type) return a.scope_type.localeCompare(b.scope_type);
+      return a.scope_name.localeCompare(b.scope_name);
+    });
+}
+
+function assertLocalCanManageStudents(db, explicitEmail = null) {
+  const actor = getLocalActorContext(db, explicitEmail);
+  if (actor.is_master) return actor;
+  if (actor.role === ADMIN_ROLES.NORMAL && actor.admin_profile) {
+    const perm = (db.admin_permissions || []).find(
+      (p) => p.admin_profile_id === actor.admin_profile.id && p.module_key === 'students'
+    );
+    if (perm?.can_manage) return actor;
+  }
+  throw new Error('Permission denied: Student Management (manage) permission required.');
+}
+
+async function reloadStudentAdminOverview() {
+  if (!isUsingLiveSupabase() || !remoteCache.isAdminVerified) return;
+  const res = await supabase.rpc('admin_get_student_admin_overview');
+  if (!res.error && res.data) {
+    remoteCache = {
+      ...remoteCache,
+      student_admin_assignments: Array.isArray(res.data.assignments)
+        ? res.data.assignments
+        : [],
+      student_admin_audit_logs: Array.isArray(res.data.recent_logs)
+        ? res.data.recent_logs
+        : [],
+    };
+    emitDataChange();
+  }
+}
+
+export function getStudentAdminAssignments({ scopeType, scopeId, userId } = {}) {
+  const list = isUsingLiveSupabase()
+    ? remoteCache.student_admin_assignments || []
+    : enrichLocalStudentAdminAssignments(readLocalDb());
+  return list.filter((a) => {
+    if (a.status !== 'active') return false;
+    if (scopeType && a.scope_type !== scopeType) return false;
+    if (scopeId && (a.scope_id || a.hostel_id || a.group_id) !== scopeId) return false;
+    if (userId && a.user_id !== userId) return false;
+    return true;
+  });
+}
+
+export function getStudentAdminAuditLogs() {
+  if (isUsingLiveSupabase()) {
+    return [...(remoteCache.student_admin_audit_logs || [])];
+  }
+  const db = readLocalDb();
+  const hostelsById = new Map((db.hostels || []).map((h) => [h.id, h]));
+  const groupsById = new Map((db.stay_groups || []).map((g) => [g.id, g]));
+  return [...(db.student_admin_audit_logs || [])]
+    .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))
+    .slice(0, 100)
+    .map((l) => ({
+      ...l,
+      scope_name:
+        l.scope_type === 'hostel'
+          ? hostelsById.get(l.scope_id)?.name || ''
+          : groupsById.get(l.scope_id)?.group_name || '',
+    }));
+}
+
+export function getMyStudentAdminScopes(userEmail = null) {
+  if (isUsingLiveSupabase()) {
+    return [...(remoteCache.myStudentAdminScopes || [])];
+  }
+  return getLocalUserStudentAdminScopes(readLocalDb(), userEmail);
+}
+
+export async function assignStudentAdmin({
+  userId,
+  scopeType,
+  scopeId,
+  notes = '',
+  _localActorEmail = null,
+}) {
+  const cleanType = String(scopeType || '').trim().toLowerCase();
+  const cleanScopeId = String(scopeId || '').trim();
+  const cleanNotes = String(notes || '').trim().slice(0, 300);
+  if (!['hostel', 'group'].includes(cleanType)) {
+    throw new Error('Choose either a hostel or a group.');
+  }
+  if (!userId || !cleanScopeId) {
+    throw new Error('Select a student and a hostel/group first.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_assign_student_admin', {
+      p_user_id: userId,
+      p_scope_type: cleanType,
+      p_scope_id: cleanScopeId,
+      p_notes: cleanNotes,
+    });
+    if (error) throw error;
+    await reloadStudentAdminOverview();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = assertLocalCanManageStudents(db, _localActorEmail);
+  const user = (db.users || []).find((u) => u.id === userId);
+  if (!user) throw new Error('Student account not found.');
+  if (user.status !== 'approved') {
+    throw new Error('Only approved student/guide accounts can be assigned as Student Admin.');
+  }
+
+  let scopeName = '';
+  if (cleanType === 'hostel') {
+    const h = (db.hostels || []).find((x) => x.id === cleanScopeId);
+    if (!h || h.status !== 'approved' || isGroupPrivateLocation(h)) {
+      throw new Error('Selected hostel must be an approved directory hostel.');
+    }
+    scopeName = h.name;
+  } else {
+    const g = (db.stay_groups || []).find((x) => x.id === cleanScopeId);
+    if (!g || g.status !== 'approved') {
+      throw new Error('Selected stay group must be approved.');
+    }
+    scopeName = g.group_name;
+  }
+
+  const existing = (db.student_admin_assignments || []).find(
+    (a) =>
+      a.user_id === user.id &&
+      a.scope_type === cleanType &&
+      (cleanType === 'hostel' ? a.hostel_id === cleanScopeId : a.group_id === cleanScopeId) &&
+      a.status === 'active'
+  );
+  if (existing) {
+    return { ok: true, already_assigned: true, assignment: existing, scope_name: scopeName };
+  }
+
+  const nowIso = new Date().toISOString();
+  const created = {
+    id: generateId('sad'),
+    user_id: user.id,
+    scope_type: cleanType,
+    hostel_id: cleanType === 'hostel' ? cleanScopeId : null,
+    group_id: cleanType === 'group' ? cleanScopeId : null,
+    status: 'active',
+    notes: cleanNotes,
+    assigned_by_user_id: actor.user_id,
+    assigned_by_email: actor.email,
+    assigned_at: nowIso,
+    removed_by_user_id: null,
+    removed_by_email: '',
+    removed_at: null,
+    updated_at: nowIso,
+  };
+
+  writeLocalDb({
+    ...db,
+    student_admin_assignments: [...(db.student_admin_assignments || []), created],
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role || 'normal_admin',
+      target_type: 'student',
+      target_id: user.id,
+      target_email: user.email,
+      action: 'student_admin_assigned',
+      previous_state: null,
+      new_state: {
+        assignment_id: created.id,
+        scope_type: cleanType,
+        scope_id: cleanScopeId,
+        scope_name: scopeName,
+        student_id: user.student_id || '',
+      },
+      reason: cleanNotes || `Assigned Student Admin for ${scopeName}`,
+    }),
+  });
+  return { ok: true, already_assigned: false, assignment: created, scope_name: scopeName };
+}
+
+export async function removeStudentAdmin(
+  assignmentId,
+  reason = '',
+  { _localActorEmail = null } = {}
+) {
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_remove_student_admin', {
+      p_assignment_id: assignmentId,
+      p_reason: cleanReason,
+    });
+    if (error) throw error;
+    await reloadStudentAdminOverview();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = assertLocalCanManageStudents(db, _localActorEmail);
+  const target = (db.student_admin_assignments || []).find((a) => a.id === assignmentId);
+  if (!target) throw new Error('Student Admin assignment not found.');
+  if (target.status === 'removed') {
+    return { ok: true, already_removed: true, assignment: target };
+  }
+  const user = (db.users || []).find((u) => u.id === target.user_id);
+  const scopeName =
+    target.scope_type === 'hostel'
+      ? (db.hostels || []).find((h) => h.id === target.hostel_id)?.name || ''
+      : (db.stay_groups || []).find((g) => g.id === target.group_id)?.group_name || '';
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...target,
+    status: 'removed',
+    removed_by_user_id: actor.user_id,
+    removed_by_email: actor.email,
+    removed_at: nowIso,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    student_admin_assignments: (db.student_admin_assignments || []).map((a) =>
+      a.id === assignmentId ? updated : a
+    ),
+    admin_audit_logs: appendLocalAdminAudit(db, {
+      actor_user_id: actor.user_id,
+      actor_email: actor.email,
+      actor_role: actor.role || 'normal_admin',
+      target_type: 'student',
+      target_id: target.user_id,
+      target_email: user?.email || '',
+      action: 'student_admin_removed',
+      previous_state: {
+        assignment_id: target.id,
+        scope_type: target.scope_type,
+        scope_id: target.hostel_id || target.group_id,
+        scope_name: scopeName,
+      },
+      new_state: { status: 'removed' },
+      reason: cleanReason || 'Removed Student Admin access',
+    }),
+  });
+  return { ok: true, already_removed: false, assignment: updated };
+}
+
+function buildLocalStudentAdminRoster(db, { scopeType, scopeId, ramadanDay = null, userEmail = null }) {
+  const cleanEmail = String(userEmail || remoteCache.currentAuthEmail || '').trim().toLowerCase();
+  const actor = (db.users || []).find(
+    (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.status === 'approved'
+  );
+  if (!actor) throw new Error('Approved student account required.');
+
+  const assignment = (db.student_admin_assignments || []).find(
+    (a) =>
+      a.user_id === actor.id &&
+      a.scope_type === scopeType &&
+      a.status === 'active' &&
+      (scopeType === 'hostel' ? a.hostel_id === scopeId : a.group_id === scopeId)
+  );
+  if (!assignment) {
+    throw new Error('You are not assigned as a Student Admin for this hostel or group.');
+  }
+
+  let scopeName = '';
+  let scopeStatus = 'approved';
+  let groupCode = null;
+  let locationHostelId = scopeId;
+  let members = [];
+
+  if (scopeType === 'hostel') {
+    const h = (db.hostels || []).find((x) => x.id === scopeId);
+    if (!h || h.status !== 'approved' || isGroupPrivateLocation(h)) {
+      throw new Error('Hostel is not active.');
+    }
+    scopeName = h.name;
+    scopeStatus = h.status;
+    locationHostelId = h.id;
+    members = (db.users || []).filter((u) => u.hostel_id === scopeId && u.status === 'approved');
+  } else {
+    const g = (db.stay_groups || []).find((x) => x.id === scopeId);
+    if (!g || !['approved', 'suspended'].includes(g.status)) {
+      throw new Error('Group is not active.');
+    }
+    scopeName = g.group_name;
+    scopeStatus = g.status;
+    groupCode = g.group_code || null;
+    locationHostelId = g.location_hostel_id;
+    const memberIds = new Set(
+      (db.group_memberships || [])
+        .filter((gm) => gm.group_id === scopeId && gm.status === 'active')
+        .map((gm) => gm.user_id)
+    );
+    members = (db.users || []).filter((u) => memberIds.has(u.id) && u.status === 'approved');
+  }
+
+  const settings = db.app_settings || {};
+  const currentDay = Number(settings.current_ramadan_day) || 14;
+  const day = ramadanDay ? Number(ramadanDay) : currentDay;
+  if (!Number.isInteger(day) || day < 1 || day > 30) {
+    throw new Error('Invalid Ramadan day.');
+  }
+
+  const rawDisp = (db.daily_dispatches || []).find(
+    (d) => Number(d.ramadan_day) === day && d.hostel_id === locationHostelId
+  );
+  const effectiveDisp = resolveEffectiveDispatch(rawDisp, {
+    currentRamadanDay: currentDay,
+    dispatchResetTime: settings.dispatch_reset_time || '06:00',
+  });
+  const dispatchStatus = day === currentDay ? effectiveDisp?.status || 'preparing' : 'preparing';
+
+  let editable = true;
+  let lockReason = '';
+  if (scopeStatus === 'suspended') {
+    editable = false;
+    lockReason = 'This group is currently suspended by Markaz Admin.';
+  } else {
+    const elig = getDayToggleEligibility({
+      ramadanDay: day,
+      currentRamadanDay: currentDay,
+      dailyCutoffTime: settings.daily_cutoff_time || '21:00',
+      dispatchStatus,
+    });
+    if (!elig.allowed) {
+      editable = false;
+      lockReason = elig.reason;
+    }
+  }
+
+  const activeAdminUserIds = new Set(
+    (db.student_admin_assignments || [])
+      .filter(
+        (a) =>
+          a.status === 'active' &&
+          a.scope_type === scopeType &&
+          (scopeType === 'hostel' ? a.hostel_id === scopeId : a.group_id === scopeId)
+      )
+      .map((a) => a.user_id)
+  );
+  const overridesByUser = new Map(
+    (db.availability_overrides || [])
+      .filter((o) => Number(o.ramadan_day) === day)
+      .map((o) => [o.user_id, o])
+  );
+  const logsForDay = (db.student_admin_audit_logs || [])
+    .filter((l) => l.scope_type === scopeType && l.scope_id === scopeId && Number(l.ramadan_day) === day)
+    .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+
+  let onCount = 0;
+  let offCount = 0;
+  let totalMealsOn = 0;
+  const students = [...members]
+    .sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')))
+    .map((u) => {
+      const ovr = overridesByUser.get(u.id);
+      const reqCount =
+        ovr && ovr.requested_count !== null && ovr.requested_count !== undefined
+          ? Number(ovr.requested_count)
+          : null;
+      const isAvail =
+        (ovr ? Boolean(ovr.is_available) : true) && !(u.role === 'guide' && reqCount === 0);
+      const peopleCount = Number(u.people_count) || 1;
+      if (isAvail) {
+        onCount += 1;
+        totalMealsOn += u.role === 'guide' && reqCount !== null ? reqCount : peopleCount;
+      } else {
+        offCount += 1;
+      }
+      const lastLog = logsForDay.find((l) => l.target_user_id === u.id);
+      return {
+        id: u.id,
+        full_name: u.full_name,
+        student_id: u.student_id || '',
+        room_number: u.room_number || '',
+        phone: u.phone || '',
+        role: u.role,
+        people_count: peopleCount,
+        is_self: u.id === actor.id,
+        is_student_admin: activeAdminUserIds.has(u.id),
+        is_available: isAvail,
+        requested_count: reqCount,
+        last_changed_by: lastLog?.actor_name || null,
+        last_changed_at: lastLog?.created_at || null,
+      };
+    });
+
+  return {
+    scope: {
+      scope_type: scopeType,
+      scope_id: scopeId,
+      scope_name: scopeName,
+      group_code: groupCode,
+      status: scopeStatus,
+      location_hostel_id: locationHostelId,
+    },
+    ramadan_day: day,
+    current_ramadan_day: currentDay,
+    daily_cutoff_time: settings.daily_cutoff_time || '21:00',
+    dispatch_status: dispatchStatus,
+    editable,
+    lock_reason: lockReason,
+    summary: {
+      total_students: students.length,
+      on_count: onCount,
+      off_count: offCount,
+      total_meals_on: totalMealsOn,
+    },
+    students,
+  };
+}
+
+export async function fetchStudentAdminRoster({
+  scopeType,
+  scopeId,
+  ramadanDay = null,
+  _localUserEmail = null,
+}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_get_roster', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_ramadan_day: ramadanDay ? Number(ramadanDay) : null,
+    });
+    if (error) throw error;
+    return data;
+  }
+  return buildLocalStudentAdminRoster(readLocalDb(), {
+    scopeType,
+    scopeId,
+    ramadanDay,
+    userEmail: _localUserEmail,
+  });
+}
+
+export async function fetchStudentAdminStudentCalendar({
+  scopeType,
+  scopeId,
+  targetUserId,
+  _localUserEmail = null,
+}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_get_student_calendar', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_target_user_id: targetUserId,
+    });
+    if (error) throw error;
+    return data;
+  }
+  const db = readLocalDb();
+  const roster = buildLocalStudentAdminRoster(db, {
+    scopeType,
+    scopeId,
+    userEmail: _localUserEmail,
+  });
+  const target = roster.students.find((s) => s.id === targetUserId);
+  if (!target) {
+    throw new Error('This student does not belong to your assigned hostel or group.');
+  }
+  const overrides = (db.availability_overrides || [])
+    .filter((o) => o.user_id === targetUserId)
+    .sort((a, b) => Number(a.ramadan_day) - Number(b.ramadan_day))
+    .map((o) => ({
+      ramadan_day: Number(o.ramadan_day),
+      is_available:
+        Boolean(o.is_available) && !(target.role === 'guide' && o.requested_count === 0),
+    }));
+  return { student_id: target.id, full_name: target.full_name, overrides };
+}
+
+export async function studentAdminSetAvailability({
+  scopeType,
+  scopeId,
+  targetUserId,
+  ramadanDay,
+  isAvailable,
+  _localUserEmail = null,
+}) {
+  const dayNum = Number(ramadanDay);
+  const nextVal = Boolean(isAvailable);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_set_availability', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_target_user_id: targetUserId,
+      p_ramadan_day: dayNum,
+      p_is_available: nextVal,
+    });
+    if (error) throw error;
+    if (targetUserId === remoteCache.users?.[0]?.id) {
+      const others = remoteCache.availability_overrides.filter(
+        (o) => !(o.user_id === targetUserId && Number(o.ramadan_day) === dayNum)
+      );
+      remoteCache = {
+        ...remoteCache,
+        availability_overrides: [
+          ...others,
+          { id: generateId('ovr'), user_id: targetUserId, ramadan_day: dayNum, is_available: nextVal, requested_count: null },
+        ],
+      };
+      saveRecipientBundleSnapshot(remoteCache.currentAuthUserId, remoteCache);
+      emitDataChange();
+    }
+    return data;
+  }
+
+  const db = readLocalDb();
+  const roster = buildLocalStudentAdminRoster(db, {
+    scopeType,
+    scopeId,
+    ramadanDay: dayNum,
+    userEmail: _localUserEmail,
+  });
+  if (!roster.editable) {
+    throw new Error(roster.lock_reason || 'This day is locked.');
+  }
+  const target = roster.students.find((s) => s.id === targetUserId);
+  if (!target) {
+    throw new Error('This student does not belong to your assigned hostel or group.');
+  }
+  if (target.is_available === nextVal) {
+    return { ok: true, changed: false, target_user_id: targetUserId, ramadan_day: dayNum, is_available: nextVal };
+  }
+  const cleanEmail = String(_localUserEmail || remoteCache.currentAuthEmail || '').trim().toLowerCase();
+  const actor = (db.users || []).find(
+    (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.status === 'approved'
+  );
+  const assignment = (db.student_admin_assignments || []).find(
+    (a) =>
+      a.user_id === actor?.id &&
+      a.scope_type === scopeType &&
+      a.status === 'active' &&
+      (scopeType === 'hostel' ? a.hostel_id === scopeId : a.group_id === scopeId)
+  );
+  const idx = (db.availability_overrides || []).findIndex(
+    (o) => o.user_id === targetUserId && Number(o.ramadan_day) === dayNum
+  );
+  const nextOverrides =
+    idx >= 0
+      ? db.availability_overrides.map((o, i) =>
+          i === idx ? { ...o, is_available: nextVal, requested_count: null } : o
+        )
+      : [
+          ...(db.availability_overrides || []),
+          { id: generateId('ovr'), user_id: targetUserId, ramadan_day: dayNum, is_available: nextVal, requested_count: null },
+        ];
+  const nextLogs =
+    actor && targetUserId !== actor.id
+      ? [
+          {
+            id: generateId('saa'),
+            assignment_id: assignment?.id || null,
+            actor_student_user_id: actor.id,
+            actor_name: actor.full_name,
+            target_user_id: targetUserId,
+            target_name: target.full_name,
+            scope_type: scopeType,
+            scope_id: scopeId,
+            ramadan_day: dayNum,
+            previous_available: target.is_available,
+            new_available: nextVal,
+            created_at: new Date().toISOString(),
+          },
+          ...(db.student_admin_audit_logs || []),
+        ]
+      : db.student_admin_audit_logs || [];
+  writeLocalDb({ ...db, availability_overrides: nextOverrides, student_admin_audit_logs: nextLogs });
+  return {
+    ok: true,
+    changed: true,
+    target_user_id: targetUserId,
+    ramadan_day: dayNum,
+    is_available: nextVal,
+    changed_by: actor && targetUserId !== actor.id ? actor.full_name : null,
+  };
+}
+
+export async function studentAdminSetDaysAvailability({
+  scopeType,
+  scopeId,
+  targetUserId,
+  ramadanDays,
+  isAvailable,
+  _localUserEmail = null,
+}) {
+  const uniqueDays = Array.from(
+    new Set((Array.isArray(ramadanDays) ? ramadanDays : []).map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d <= 30))
+  ).sort((a, b) => a - b);
+  if (uniqueDays.length === 0) {
+    throw new Error('Select at least one Ramadan day.');
+  }
+  const nextVal = Boolean(isAvailable);
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_set_days_availability', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_target_user_id: targetUserId,
+      p_ramadan_days: uniqueDays,
+      p_is_available: nextVal,
+    });
+    if (error) throw error;
+    if (targetUserId === remoteCache.users?.[0]?.id) {
+      const daySet = new Set(uniqueDays);
+      const others = remoteCache.availability_overrides.filter(
+        (o) => !(o.user_id === targetUserId && daySet.has(Number(o.ramadan_day)))
+      );
+      const added = uniqueDays.map((d) => ({
+        id: generateId('ovr'),
+        user_id: targetUserId,
+        ramadan_day: d,
+        is_available: nextVal,
+        requested_count: null,
+      }));
+      remoteCache = { ...remoteCache, availability_overrides: [...others, ...added] };
+      saveRecipientBundleSnapshot(remoteCache.currentAuthUserId, remoteCache);
+      emitDataChange();
+    }
+    return data;
+  }
+
+  let changedCount = 0;
+  for (const d of uniqueDays) {
+    const res = await studentAdminSetAvailability({
+      scopeType,
+      scopeId,
+      targetUserId,
+      ramadanDay: d,
+      isAvailable: nextVal,
+      _localUserEmail,
+    });
+    if (res?.changed) changedCount += 1;
+  }
+  return {
+    ok: true,
+    target_user_id: targetUserId,
+    is_available: nextVal,
+    days_count: uniqueDays.length,
+    changed_count: changedCount,
+  };
 }

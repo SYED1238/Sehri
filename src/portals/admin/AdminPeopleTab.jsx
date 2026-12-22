@@ -10,11 +10,13 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Users,
 } from 'lucide-react';
 import { GlassModal, StatusBadge } from '../../components/GlassUI';
 import { AccountRevokeModal } from './AccountRevokeModal';
+import { AssignStudentAdminModal, StudentAdminsSection } from './StudentAdminsSection';
 import { getGregorianDateForRamadanDay } from '../../utils/dateUtils';
 import {
   ensureAdminUserOverridesLoaded,
@@ -31,6 +33,10 @@ import {
 export function AdminPeopleTab({
   users,
   hostels,
+  stayGroups = [],
+  groupMemberships = [],
+  studentAdminAssignments = [],
+  studentAdminAuditLogs = [],
   settings,
   pendingDeletionCount = 0,
   canManage = true,
@@ -40,7 +46,10 @@ export function AdminPeopleTab({
   onRevokeUser,
   onReinstateUser,
   onSetUserDayAvailability,
+  onAssignStudentAdmin,
+  onRemoveStudentAdmin,
 }) {
+  const [subView, setSubView] = useState('directory'); // 'directory' | 'student_admins'
   const [search, setSearch] = useState('');
   const [filterHostel, setFilterHostel] = useState('all');
   const [filterRole, setFilterRole] = useState('all');
@@ -49,6 +58,8 @@ export function AdminPeopleTab({
 
   const [editingUser, setEditingUser] = useState(null);
   const [calendarUser, setCalendarUser] = useState(null);
+  const [studentAdminModalUser, setStudentAdminModalUser] = useState(null);
+  const [studentAdminBusy, setStudentAdminBusy] = useState(false);
   const [loadingUserCalendar, setLoadingUserCalendar] = useState(false);
   const [revokeState, setRevokeState] = useState(null); // { action: 'revoke'|'reinstate', user }
   const [revokeBusy, setRevokeBusy] = useState(false);
@@ -69,6 +80,33 @@ export function AdminPeopleTab({
   }, [calendarUser?.id]);
 
   const hostelMap = useMemo(() => new Map(hostels.map((h) => [h.id, h])), [hostels]);
+  const assignmentsByUserId = useMemo(() => {
+    const map = new Map();
+    for (const a of studentAdminAssignments) {
+      if (a.status !== 'active') continue;
+      if (!map.has(a.user_id)) map.set(a.user_id, []);
+      map.get(a.user_id).push(a);
+    }
+    return map;
+  }, [studentAdminAssignments]);
+
+  const handleAssignStudentAdmin = async (payload) => {
+    setStudentAdminBusy(true);
+    try {
+      return await onAssignStudentAdmin?.(payload);
+    } finally {
+      setStudentAdminBusy(false);
+    }
+  };
+
+  const handleRemoveStudentAdmin = async (assignment) => {
+    setStudentAdminBusy(true);
+    try {
+      return await onRemoveStudentAdmin?.(assignment);
+    } finally {
+      setStudentAdminBusy(false);
+    }
+  };
 
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -150,6 +188,53 @@ export function AdminPeopleTab({
 
   return (
     <div className="space-y-4">
+      {/* Sub-view switcher: Directory vs Student Admins */}
+      <div className="glass-card flex flex-wrap items-center justify-between gap-2 rounded-[24px] p-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubView('directory')}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition ${
+              subView === 'directory'
+                ? 'bg-[#191817] text-[#FAF7F1] shadow-xs'
+                : 'bg-[#F5F0E7] text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>Directory ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('student_admins')}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition ${
+              subView === 'student_admins'
+                ? 'bg-[#17593A] text-white shadow-xs'
+                : 'bg-[#F5F0E7] text-[#5C544D] hover:bg-[#EAF6EF] hover:text-[#17593A]'
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>Student Admins ({studentAdminAssignments.length})</span>
+          </button>
+        </div>
+        <p className="hidden text-[11px] font-medium text-[#5C544D] sm:block">
+          Delegate hostel or group helpers to mark absent students OFF/ON before cutoff.
+        </p>
+      </div>
+
+      {subView === 'student_admins' ? (
+        <StudentAdminsSection
+          users={users}
+          hostels={hostels}
+          stayGroups={stayGroups}
+          groupMemberships={groupMemberships}
+          assignments={studentAdminAssignments}
+          auditLogs={studentAdminAuditLogs}
+          canManage={canManage}
+          onAssign={handleAssignStudentAdmin}
+          onRemove={handleRemoveStudentAdmin}
+        />
+      ) : (
+      <>
       {/* Search & Filters */}
       <div className="glass-card rounded-[26px] p-4 sm:p-5 space-y-3">
         <div>
@@ -255,6 +340,7 @@ export function AdminPeopleTab({
         ) : (
           filteredUsers.map((u) => {
             const hostel = hostelMap.get(u.hostel_id);
+            const userSaList = assignmentsByUserId.get(u.id) || [];
             const academicSummary = [
               formatStudentAcademicLine(u),
               u.student_id ? `ID: ${u.student_id}` : '',
@@ -287,6 +373,15 @@ export function AdminPeopleTab({
                       </span>
                     ) : null}
                     <StatusBadge status={u.status} />
+                    {userSaList.length > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2.5 py-0.5 text-[10px] font-extrabold text-[#17593A]">
+                        <ShieldCheck className="h-3 w-3" />
+                        <span>
+                          Student Admin • {userSaList[0].scope_name || userSaList[0].scope_type}
+                          {userSaList.length > 1 ? ` +${userSaList.length - 1}` : ''}
+                        </span>
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-[#5C544D]">
@@ -341,6 +436,20 @@ export function AdminPeopleTab({
                         <Edit3 className="h-3.5 w-3.5 shrink-0" />
                         <span>Edit</span>
                       </button>
+                      {u.status === 'approved' && onAssignStudentAdmin ? (
+                        <button
+                          type="button"
+                          onClick={() => setStudentAdminModalUser(u)}
+                          className={`inline-flex min-h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition md:flex-initial ${
+                            userSaList.length > 0
+                              ? 'border-[#17593A] bg-[#EAF6EF] text-[#17593A] hover:bg-[#17593A] hover:text-white'
+                              : 'border-[#DFD5C5] bg-[#FAF7F1] text-[#191817] hover:border-[#17593A] hover:bg-[#EAF6EF] hover:text-[#17593A]'
+                          }`}
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span>{userSaList.length > 0 ? 'Manage Admin' : 'Student Admin'}</span>
+                        </button>
+                      ) : null}
                     </>
                   ) : null}
                   {canRevoke ? (
@@ -371,6 +480,21 @@ export function AdminPeopleTab({
           })
         )}
       </div>
+      </>
+      )}
+
+      <AssignStudentAdminModal
+        open={Boolean(studentAdminModalUser)}
+        user={studentAdminModalUser}
+        hostels={hostels}
+        stayGroups={stayGroups}
+        groupMemberships={groupMemberships}
+        existingAssignments={studentAdminAssignments}
+        busy={studentAdminBusy}
+        onClose={() => setStudentAdminModalUser(null)}
+        onAssign={handleAssignStudentAdmin}
+        onRemove={handleRemoveStudentAdmin}
+      />
 
       {/* Edit User Modal */}
       <GlassModal

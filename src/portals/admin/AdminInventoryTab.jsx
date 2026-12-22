@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -56,6 +56,8 @@ export function AdminInventoryTab({
   liveSupabase = false,
   inventorySchemaReady = true,
   canManage = true,
+  requestedStockFilter = null,
+  onStockFilterChange,
   onCreateCategory,
   onUpdateCategory,
   onDeleteCategory,
@@ -67,7 +69,27 @@ export function AdminInventoryTab({
 }) {
   const [search, setSearch] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState('all');
-  const [stockFilter, setStockFilter] = useState('all'); // 'all' | 'in_stock' | 'out_of_stock'
+  const [stockFilter, setStockFilterState] = useState(
+    requestedStockFilter === 'in_stock' || requestedStockFilter === 'out_of_stock'
+      ? requestedStockFilter
+      : 'all'
+  ); // 'all' | 'in_stock' | 'out_of_stock'
+
+  const setStockFilter = (next) => {
+    const resolved = typeof next === 'function' ? next(stockFilter) : next;
+    setStockFilterState(resolved);
+    onStockFilterChange?.(resolved);
+  };
+
+  useEffect(() => {
+    if (
+      requestedStockFilter === 'all' ||
+      requestedStockFilter === 'in_stock' ||
+      requestedStockFilter === 'out_of_stock'
+    ) {
+      setStockFilterState(requestedStockFilter);
+    }
+  }, [requestedStockFilter]);
 
   // Category modal state
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
@@ -405,11 +427,11 @@ export function AdminInventoryTab({
         ) : null}
 
         {/* 3 Easy Click-to-Filter Summary Cards */}
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
           <button
             type="button"
             onClick={() => setStockFilter('all')}
-            className={`cursor-pointer rounded-[22px] border p-3.5 text-left transition sm:p-4 ${
+            className={`cursor-pointer rounded-[20px] border p-2.5 text-left transition sm:rounded-[22px] sm:p-4 ${
               stockFilter === 'all'
                 ? 'border-[#191817] bg-[#191817] text-[#FAF7F1] shadow-sm'
                 : 'border-[#DFD5C5] bg-[#FFFFFF] text-[#191817] hover:border-[#C9B9A2]'
@@ -417,7 +439,7 @@ export function AdminInventoryTab({
           >
             <div className="flex items-center justify-between gap-1">
               <span
-                className={`text-[10px] font-bold tracking-[0.1em] uppercase ${
+                className={`text-[9.5px] leading-tight font-bold tracking-[0.08em] uppercase sm:text-[10px] sm:tracking-[0.1em] ${
                   stockFilter === 'all' ? 'text-[#F3B34F]' : 'text-[#5C544D]'
                 }`}
               >
@@ -444,14 +466,14 @@ export function AdminInventoryTab({
           <button
             type="button"
             onClick={() => setStockFilter((f) => (f === 'in_stock' ? 'all' : 'in_stock'))}
-            className={`cursor-pointer rounded-[22px] border p-3.5 text-left transition sm:p-4 ${
+            className={`cursor-pointer rounded-[20px] border p-2.5 text-left transition sm:rounded-[22px] sm:p-4 ${
               stockFilter === 'in_stock'
                 ? 'border-[#17593A] bg-[#17593A] text-white shadow-sm'
                 : 'border-[#B9DBC9] bg-[#EAF6EF] text-[#17593A] hover:border-[#17593A]'
             }`}
           >
             <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] font-bold tracking-[0.1em] uppercase">In Stock</span>
+              <span className="text-[9.5px] leading-tight font-bold tracking-[0.08em] uppercase sm:text-[10px] sm:tracking-[0.1em]">In Stock</span>
               <PackageCheck className="h-4 w-4 shrink-0" />
             </div>
             <p className="mt-1.5 font-display text-xl font-extrabold tabular-nums sm:text-2xl">
@@ -463,14 +485,14 @@ export function AdminInventoryTab({
           <button
             type="button"
             onClick={() => setStockFilter((f) => (f === 'out_of_stock' ? 'all' : 'out_of_stock'))}
-            className={`cursor-pointer rounded-[22px] border p-3.5 text-left transition sm:p-4 ${
+            className={`cursor-pointer rounded-[20px] border p-2.5 text-left transition sm:rounded-[22px] sm:p-4 ${
               stockFilter === 'out_of_stock'
                 ? 'border-[#D4583D] bg-[#D4583D] text-white shadow-sm'
                 : 'border-[#E66B50]/45 bg-[#FCEAE6] text-[#9E3520] hover:border-[#D4583D]'
             }`}
           >
             <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] font-bold tracking-[0.1em] uppercase">Out of Stock</span>
+              <span className="text-[9.5px] leading-tight font-bold tracking-[0.08em] uppercase sm:text-[10px] sm:tracking-[0.1em]">Out of Stock</span>
               <PackageX className="h-4 w-4 shrink-0" />
             </div>
             <p className="mt-1.5 font-display text-xl font-extrabold tabular-nums sm:text-2xl">

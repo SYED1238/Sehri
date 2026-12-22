@@ -12,6 +12,7 @@ import {
   PauseCircle,
   PlayCircle,
   Search,
+  ShieldCheck,
   UserMinus,
   Users,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ export function AdminGroupsTab({
   groupMemberships = [],
   allHostels = [],
   allUsers = [],
+  studentAdminAssignments = [],
   canManage = true,
   onSuspendGroup,
   onReinstateGroup,
@@ -55,11 +57,25 @@ export function AdminGroupsTab({
           user: userMap.get(m.user_id) || null,
         }))
         .sort((a, b) => (a.role === 'leader' ? -1 : b.role === 'leader' ? 1 : 0));
+      const groupStudentAdminIds = new Set(
+        studentAdminAssignments
+          .filter((a) => a.status === 'active' && a.scope_type === 'group' && a.scope_id === g.id)
+          .map((a) => a.user_id)
+      );
       const leader = activeMembers.find((m) => m.role === 'leader') || null;
       const creator = g.created_by_user_id ? userMap.get(g.created_by_user_id) || null : null;
-      return { group: g, location, parentHostel, activeMembers, leader, creator };
+      return {
+        group: g,
+        location,
+        parentHostel,
+        activeMembers,
+        leader,
+        creator,
+        groupStudentAdminIds,
+        studentAdminCount: groupStudentAdminIds.size,
+      };
     });
-  }, [stayGroups, groupMemberships, hostelMap, userMap]);
+  }, [stayGroups, groupMemberships, hostelMap, userMap, studentAdminAssignments]);
 
   const filteredGroups = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -160,7 +176,7 @@ export function AdminGroupsTab({
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredGroups.map(({ group, location, parentHostel, activeMembers, leader, creator }) => {
+          {filteredGroups.map(({ group, location, parentHostel, activeMembers, leader, creator, groupStudentAdminIds, studentAdminCount }) => {
             const meta = location ? parseHostelMeta(location) : null;
             const isApproved = group.status === 'approved';
             const isSuspended = group.status === 'suspended';
@@ -221,6 +237,12 @@ export function AdminGroupsTab({
                       </strong>{' '}
                       • Active Members:{' '}
                       <strong className="text-[#191817] tabular-nums">{activeMembers.length}</strong>
+                      {studentAdminCount > 0 ? (
+                        <>
+                          {' '}• Student Admins:{' '}
+                          <strong className="text-[#17593A] tabular-nums">{studentAdminCount}</strong>
+                        </>
+                      ) : null}
                     </p>
                   </div>
 
@@ -356,6 +378,12 @@ export function AdminGroupsTab({
                                   >
                                     {isLeader ? 'Leader' : 'Member'}
                                   </span>
+                                  {groupStudentAdminIds.has(mem.user_id) ? (
+                                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[#EAF6EF] px-2 py-0.5 text-[9.5px] font-extrabold text-[#17593A]">
+                                      <ShieldCheck className="h-2.5 w-2.5" />
+                                      Student Admin
+                                    </span>
+                                  ) : null}
                                 </div>
                                 {memberUser?.email ? (
                                   <p className="truncate text-[11px] text-[#5C544D]">

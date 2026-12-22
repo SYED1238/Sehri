@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   Ban,
+  Bell,
+  BellOff,
   Bike,
   CheckCircle2,
   ChefHat,
@@ -29,6 +31,14 @@ import {
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
 import { AnnouncementBanner, AuthLoadingCard, GlassModal, StatusBadge } from '../components/GlassUI';
+import { LiveProgressBar } from '../components/LiveProgressBar';
+import {
+  computeRiderLiveProgress,
+  disableLiveNotifications,
+  enableLiveNotifications,
+  getLiveNotificationStatus,
+  syncRiderLiveNotification,
+} from '../services/liveNotificationService';
 import { AnimatedGoogleButton } from '../components/AnimatedGoogleButton';
 import {
   claimDispatch,
@@ -621,6 +631,7 @@ export function RiderPortal() {
   const [clockTick, setClockTick] = useState(() => Date.now());
   const [section, setSection] = useState('available'); // 'available' | 'active' | 'delivered'
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [liveNotifState, setLiveNotifState] = useState(() => getLiveNotificationStatus('rider'));
   const [riderOrigin, setRiderOrigin] = useState(null);
   const [locatingGps, setLocatingGps] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -691,6 +702,55 @@ export function RiderPortal() {
     }
     prevAvailableCountRef.current = nextCount;
   }, [isApproved, riderData?.availableDispatches.length, soundEnabled, showToast]);
+
+  // Sync live rider dispatch notification bar (Rider only; never Admin)
+  const riderAvailKey = isApproved && riderData
+    ? riderData.availableDispatches.map((i) => `${i.dispatchId}:${i.packagesCount}`).join(',')
+    : '';
+  const riderActiveKey = isApproved && riderData
+    ? riderData.activeDeliveries.map((i) => `${i.dispatchId}:${i.packagesCount}`).join(',')
+    : '';
+  const riderDeliveredCount = isApproved && riderData ? riderData.deliveredToday.length : 0;
+
+  useEffect(() => {
+    if (auth.resolving) return;
+    if (!isApproved || !riderData) {
+      void syncRiderLiveNotification({ eligible: false });
+      return;
+    }
+    void syncRiderLiveNotification({
+      availableDispatches: riderData.availableDispatches,
+      activeDeliveries: riderData.activeDeliveries,
+      deliveredToday: riderData.deliveredToday,
+      eligible: true,
+    });
+  }, [auth.resolving, isApproved, riderAvailKey, riderActiveKey, riderDeliveredCount, liveNotifState.active]);
+
+  const handleToggleRiderLiveBar = async () => {
+    if (liveNotifState.active) {
+      await disableLiveNotifications('rider');
+      setLiveNotifState(getLiveNotificationStatus('rider'));
+      showToast('Live rider notification bar turned off.', { type: 'amber' });
+      return;
+    }
+    const res = await enableLiveNotifications('rider');
+    const nextState = getLiveNotificationStatus('rider');
+    setLiveNotifState(nextState);
+    if (!res.ok) {
+      showToast(res.error || 'Could not enable live notifications.', { type: 'amber' });
+      return;
+    }
+    if (isApproved && riderData) {
+      await syncRiderLiveNotification({
+        availableDispatches: riderData.availableDispatches,
+        activeDeliveries: riderData.activeDeliveries,
+        deliveredToday: riderData.deliveredToday,
+        eligible: true,
+        force: true,
+      });
+    }
+    showToast('Live rider dispatch notification bar enabled!', { type: 'success' });
+  };
 
   const handleSortByMyGps = () => {
     if (!navigator?.geolocation) {
@@ -863,6 +923,11 @@ export function RiderPortal() {
   );
   const orderedAvailable = optimizeHostelStopOrder(riderData.availableDispatches, riderOrigin);
   const orderedActive = optimizeHostelStopOrder(riderData.activeDeliveries, riderOrigin);
+  const riderLiveProgress = computeRiderLiveProgress({
+    availableCount: orderedAvailable.length,
+    activeCount: orderedActive.length,
+    deliveredCount: riderData.deliveredToday.length,
+  });
   const activeRouteUrl = getGoogleMapsMultiStopUrl(
     orderedActive.map((i) => i.hostel),
     riderOrigin
@@ -915,6 +980,32 @@ export function RiderPortal() {
               <span className="hidden sm:inline">{refreshing ? 'Syncing...' : 'Refresh'}</span>
             </button>
 
+            {liveNotifState.supported ? (
+              <button
+                type="button"
+                onClick={handleToggleRiderLiveBar}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                  liveNotifState.active
+                    ? 'border-[#34D399]/45 bg-[#10B981]/20 text-[#A7F3D0] hover:bg-[#10B981]/30'
+                    : 'border-white/15 bg-white/8 text-[#FAF7F1] hover:bg-white/14'
+                }`}
+                title={
+                  liveNotifState.active
+                    ? 'Turn off live notification bar'
+                    : 'Show live rider dispatch in notification bar'
+                }
+              >
+                {liveNotifState.active ? (
+                  <Bell className="h-3.5 w-3.5 text-[#34D399]" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5 text-[#FAF7F1]/60" />
+                )}
+                <span className="hidden sm:inline">
+                  {liveNotifState.active ? 'Live Bar On' : 'Live Bar'}
+                </span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
@@ -965,6 +1056,14 @@ export function RiderPortal() {
               {riderData.deliveredToday.length}
             </span>
           </div>
+        </div>
+
+        <div className="mt-4 border-t border-white/10 pt-3.5">
+          <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px] font-bold text-[#FAF7F1]/80">
+            <span className="tracking-[0.1em] uppercase">Live Dispatch Line</span>
+            <span className="text-[#FAF7F1]">{riderLiveProgress.label}</span>
+          </div>
+          <LiveProgressBar progress={riderLiveProgress} dark={true} compact={true} />
         </div>
       </section>
 

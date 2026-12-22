@@ -1,24 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bike,
-  Building2,
-  ClipboardCheck,
+  BellRing,
+  ChevronRight,
   Crown,
-  Home,
-  LayoutDashboard,
   Loader2,
   LogOut,
-  Package,
+  Menu,
   RefreshCw,
-  Settings,
   ShieldAlert,
   UserCircle2,
-  Users,
 } from 'lucide-react';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
-import { AuthLoadingCard, MobileBottomNav } from '../components/GlassUI';
+import { AuthLoadingCard } from '../components/GlassUI';
+import { useAdminNavBridge } from '../components/AdminNavBridge';
+import { clearAllLiveNotifications } from '../services/liveNotificationService';
 import {
   acceptMasterAdminInvitation,
   adjustInventoryItemQuantity,
@@ -28,6 +25,7 @@ import {
   approveHostel,
   approveNormalAdmin,
   approveUser,
+  assignStudentAdmin,
   bulkApproveUsers,
   cancelMasterAdminInvitation,
   createHostel,
@@ -56,6 +54,8 @@ import {
   getRiderAuditLogs,
   getRiderProfiles,
   getStayGroups,
+  getStudentAdminAssignments,
+  getStudentAdminAuditLogs,
   getUsers,
   inviteMasterAdmin,
   isAdminDataReady,
@@ -74,6 +74,7 @@ import {
   releaseDispatchToAvailable,
   removeGroupMember,
   removeMasterAdmin,
+  removeStudentAdmin,
   reopenDeliveredDispatch,
   resetDemoData,
   revokeAccount,
@@ -107,10 +108,16 @@ import {
   canAccessMasterAdminSection,
   canManageSettings,
   canRevokeAccounts,
+  formatAdminRoleLabel,
   getVisibleAdminNavIds,
   getVisibleApprovalSubTabs,
   hasAdminPermission,
 } from '../utils/adminPermissions';
+import {
+  AdminNavigationMenu,
+  buildAdminMenuSections,
+  findActiveAdminLocation,
+} from './admin/AdminNavigationMenu';
 import { AdminLoginGate } from './admin/AdminLoginGate';
 import { AdminRegistrationFlow } from './admin/AdminRegistrationFlow';
 import { AdminDashboardTab } from './admin/AdminDashboardTab';
@@ -210,12 +217,100 @@ export function AdminPortal() {
   };
 
   const [approvalsSubTab, setApprovalsSubTab] = useState(null);
+  const [dashboardSection, setDashboardSection] = useState('overview');
+  const [inventoryStockFilter, setInventoryStockFilter] = useState('all');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
   const [selectedCycleDate, setSelectedCycleDate] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [acceptingBannerInvite, setAcceptingBannerInvite] = useState(false);
   const [bannerInviteToken, setBannerInviteToken] = useState('');
   const [clockTick, setClockTick] = useState(() => Date.now());
+
+  const adminNavBridge = useAdminNavBridge();
+  const registerMenuControl = adminNavBridge?.registerMenuControl;
+  const toggleMenu = useCallback(() => setMenuOpen((prev) => !prev), []);
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+
+  const canShowAdminMenu =
+    Boolean(adminSession) &&
+    !(isUsingLiveSupabase() && !isAdminDataReady()) &&
+    visibleNavIds.length > 0;
+
+  // Lightweight pending alert badge count for the top navbar hamburger trigger
+  const menuAlertCount = useMemo(() => {
+    if (!canShowAdminMenu) return 0;
+    const hMap = new Map(db.hostels.map((h) => [h.id, h]));
+    const usersCount = allowedApprovalSubTabs.includes('users')
+      ? getUsers({ status: 'pending' }).filter((u) => {
+          if (!u.hostel_id) return false;
+          const h = hMap.get(u.hostel_id);
+          return Boolean(
+            h && h.status === 'approved' && (h.location_scope || 'directory') === 'directory'
+          );
+        }).length
+      : 0;
+    const placesCount = allowedApprovalSubTabs.includes('places')
+      ? getHostels({ status: 'pending' }).length
+      : 0;
+    const groupsCount = allowedApprovalSubTabs.includes('groups')
+      ? getStayGroups({ status: 'pending' }).length
+      : 0;
+    const joinsCount = allowedApprovalSubTabs.includes('joins')
+      ? getGroupJoinRequests({ status: 'pending' }).length
+      : 0;
+    const deletionsCount =
+      canRevoke && allowedApprovalSubTabs.includes('deletions')
+        ? getDeletionRequests({ status: 'pending' }).length
+        : 0;
+    const ridersCount = visibleNavIds.includes('riders')
+      ? getRiderProfiles({ status: 'pending' }).length
+      : 0;
+    const adminsCount = isMasterAdmin ? getAdminProfiles({ status: 'pending' }).length : 0;
+    return (
+      usersCount +
+      placesCount +
+      groupsCount +
+      joinsCount +
+      deletionsCount +
+      ridersCount +
+      adminsCount
+    );
+  }, [
+    canShowAdminMenu,
+    db,
+    allowedApprovalSubTabs,
+    visibleNavIds,
+    canRevoke,
+    isMasterAdmin,
+  ]);
+
+  useEffect(() => {
+    if (!registerMenuControl) return;
+    if (!canShowAdminMenu) {
+      registerMenuControl(null);
+      return;
+    }
+    registerMenuControl({
+      open: menuOpen,
+      alertCount: menuAlertCount,
+      toggle: toggleMenu,
+    });
+  }, [registerMenuControl, canShowAdminMenu, menuOpen, menuAlertCount, toggleMenu]);
+
+  useEffect(() => {
+    if (!registerMenuControl) return undefined;
+    return () => registerMenuControl(null);
+  }, [registerMenuControl]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [location.pathname]);
+
+  // Explicitly ensure no Student or Rider live order notifications ever remain on Admin Portal
+  useEffect(() => {
+    void clearAllLiveNotifications();
+  }, []);
 
   useEffect(() => {
     const tick = () => {
@@ -390,6 +485,8 @@ export function AdminPortal() {
   const pendingHostels = getHostels({ status: 'pending' });
   const stayGroups = getStayGroups();
   const groupMemberships = getGroupMemberships();
+  const studentAdminAssignments = getStudentAdminAssignments();
+  const studentAdminAuditLogs = getStudentAdminAuditLogs();
   const pendingGroups = stayGroups.filter((g) => g.status === 'pending');
   const pendingJoinRequests = getGroupJoinRequests({ status: 'pending' });
   const allDeletionRequests = canRevoke ? getDeletionRequests() : [];
@@ -413,37 +510,86 @@ export function AdminPortal() {
     (allowedApprovalSubTabs.includes('joins') ? pendingJoinRequests.length : 0) +
     (allowedApprovalSubTabs.includes('deletions') ? pendingDeletionRequests.length : 0);
 
-  const allNavItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'hostels', label: 'Hostels', icon: Building2 },
-    { id: 'groups', label: 'Groups', icon: Home },
-    {
-      id: 'approvals',
-      label: 'Approvals',
-      icon: ClipboardCheck,
-      badge: visibleApprovalsBadge,
-    },
-    {
-      id: 'riders',
-      label: 'Riders',
-      icon: Bike,
-      badge: summary.pendingRidersCount,
-    },
-    { id: 'people', label: 'People', icon: Users },
-    { id: 'inventory', label: 'Inventory', icon: Package },
-    {
-      id: 'admin_management',
-      label: 'Admin Mgmt',
-      icon: Crown,
-      badge: pendingAdminRequests.length,
-    },
-    { id: 'profile', label: 'Profile', icon: UserCircle2 },
-    { id: 'settings', label: 'Settings', icon: Settings },
-  ];
+  const preparingCount = summary.rows.filter((r) => r.dispatch.status === 'preparing').length;
+  const readyCount = summary.rows.filter((r) => r.dispatch.status === 'ready').length;
+  const onWayCount = summary.rows.filter((r) => r.dispatch.status === 'taken').length;
+  const deliveredCount = summary.rows.filter(
+    (r) => r.dispatch.status === 'delivered' || r.dispatch.status === 'completed'
+  ).length;
+  const inventoryInStockCount = inventoryItems.filter((item) => item.in_stock !== false).length;
+  const inventoryOutOfStockCount = inventoryItems.length - inventoryInStockCount;
 
-  const navItems = allNavItems.filter((item) => visibleNavIds.includes(item.id));
+  const menuSections = buildAdminMenuSections({
+    visibleNavIds,
+    allowedApprovalSubTabs,
+    isMasterAdmin,
+    counts: {
+      totalPackagesToCook: summary.totalPackagesToCook,
+      preparingCount,
+      readyCount,
+      onWayCount,
+      deliveredCount,
+      activeHostelsCount: summary.activeHostelsCount,
+      subLocationsCount: summary.activeSubLocationsCount,
+      stayGroupsCount: stayGroups.length,
+      approvedResidentsCount: summary.totalApprovedResidents,
+      pendingRidersCount: summary.pendingRidersCount,
+      pendingAdminRequestsCount: pendingAdminRequests.length,
+      pendingUsersCount: pendingUsers.length,
+      pendingHostelsCount: pendingHostels.length,
+      pendingGroupsCount: pendingGroups.length,
+      pendingJoinRequestsCount: pendingJoinRequests.length,
+      pendingDeletionRequestsCount: pendingDeletionRequests.length,
+      visibleApprovalsBadge,
+      inventoryTotalCount: inventoryItems.length,
+      inventoryInStockCount,
+      inventoryOutOfStockCount,
+    },
+  });
+
+  const activeLocation = findActiveAdminLocation(menuSections, {
+    activeTab,
+    deniedTab,
+    dashboardSection,
+    approvalsSubTab,
+    inventoryFilter: inventoryStockFilter,
+  });
+
   const pendingInvite =
     !isMasterAdmin && accessState?.pending_master_invite ? accessState.pending_master_invite : null;
+
+  const handleMenuNavigate = (item) => {
+    if (!item?.tabId) return;
+    if (item.tabId === 'dashboard') {
+      const targetSection = item.dashboardSection || 'overview';
+      setDashboardSection(targetSection);
+      selectTab('dashboard');
+      if (targetSection === 'overview') {
+        window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      } else {
+        window.setTimeout(() => {
+          document
+            .getElementById('kitchen-dispatch-board')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 90);
+      }
+      return;
+    }
+    if (item.tabId === 'approvals' && item.approvalsSubTab) {
+      setApprovalsSubTab(item.approvalsSubTab);
+      selectTab('approvals');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (item.tabId === 'inventory' && item.inventoryFilter) {
+      setInventoryStockFilter(item.inventoryFilter);
+      selectTab('inventory');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    selectTab(item.tabId);
+    window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  };
 
   const runAction = async (fn, successMsg) => {
     try {
@@ -721,6 +867,30 @@ export function AdminPortal() {
     );
   };
 
+  const handleAssignStudentAdmin = async ({ userId, scopeType, scopeId, notes }) => {
+    return runAction(async () => {
+      const res = await assignStudentAdmin({ userId, scopeType, scopeId, notes });
+      if (res?.already_assigned) {
+        showToast(`Already assigned as Student Admin for ${res.scope_name || scopeType}.`, {
+          type: 'amber',
+        });
+      } else {
+        showToast(`Assigned Student Admin for ${res?.scope_name || scopeType}!`, {
+          type: 'success',
+          title: 'Student Admin Added',
+        });
+      }
+      return res;
+    });
+  };
+
+  const handleRemoveStudentAdmin = async (assignment) => {
+    return runAction(
+      () => removeStudentAdmin(assignment.id, 'Removed from Admin Portal'),
+      `Removed Student Admin access for ${assignment.student_name || 'student'}.`
+    );
+  };
+
   const handleApproveAndPurgeDeletion = async (reqItem) => {
     try {
       const res = await approveAndPurgeDeletionRequest(reqItem.id, adminSession.email);
@@ -757,40 +927,63 @@ export function AdminPortal() {
   };
 
   return (
-    <div className="mx-auto max-w-[1220px] space-y-5 pb-32 sm:pb-14">
-      {/* Desktop Section Navigation (light pill bar — control panel lives ONLY on Profile & Master Settings) */}
-      {navItems.length > 0 ? (
-        <nav
-          aria-label="Admin Portal sections"
-          className="no-print hidden flex-wrap items-center gap-1.5 rounded-[24px] border border-[#DFD5C5] bg-[#FAF7F1]/92 p-2 shadow-xs backdrop-blur-sm sm:flex"
-        >
-          {navItems.map(({ id, label, icon: Icon, badge }) => (
+    <div className="mx-auto max-w-[1220px] space-y-4 pb-12 sm:space-y-5 sm:pb-14">
+      {/* Compact Active Section Bar (opens the 3-line organized menu drawer) */}
+      {visibleNavIds.length > 0 ? (
+        <div className="no-print flex items-center justify-between gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#FAF7F1]/90 px-3 py-2 shadow-xs backdrop-blur-sm sm:px-4 sm:py-2.5">
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 text-left transition hover:opacity-80"
+            aria-label="Switch Admin section"
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
+              <Menu className="h-3.5 w-3.5" />
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 text-xs">
+              <span className="truncate font-bold text-[#82786F]">
+                {activeLocation.sectionTitle}
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C9B9A2]" />
+              <span className="truncate font-display font-extrabold text-[#191817]">
+                {activeLocation.itemLabel}
+              </span>
+            </span>
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {visibleApprovalsBadge > 0 && allowedApprovalSubTabs.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextSub = pickNextAllowedApprovalSubTab();
+                  if (nextSub) setApprovalsSubTab(nextSub);
+                  selectTab('approvals');
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#F3B34F]/70 bg-[#FFF4DC] px-2.5 py-1 text-[11px] font-extrabold text-[#8B5A12] transition hover:bg-[#F3B34F]/30 tabular-nums"
+              >
+                <BellRing className="h-3 w-3 shrink-0 text-[#D9822B]" />
+                <span>{visibleApprovalsBadge}</span>
+                <span className="hidden sm:inline">pending</span>
+              </button>
+            ) : null}
+
             <button
-              key={id}
               type="button"
-              onClick={() => selectTab(id)}
-              className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold transition-all ${
-                !deniedTab && activeTab === id
-                  ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_10px_24px_-12px_rgba(230,107,80,0.85)]'
-                  : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
-              }`}
+              onClick={handleManualRefresh}
+              disabled={refreshing}
+              title="Sync latest data"
+              aria-label="Sync latest data"
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] transition hover:bg-[#E5DAC8] disabled:opacity-60"
             >
-              <Icon className="h-4 w-4" />
-              <span>{label}</span>
-              {badge > 0 ? (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${
-                    !deniedTab && activeTab === id
-                      ? 'bg-[#FAF7F1] text-[#191817]'
-                      : 'bg-[#F3B34F] text-[#191817]'
-                  }`}
-                >
-                  {badge}
-                </span>
-              ) : null}
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
-          ))}
-        </nav>
+
+            <span className="hidden rounded-full bg-[#191817] px-3 py-1 text-[10.5px] font-bold text-[#F3B34F] md:inline-flex">
+              {formatAdminRoleLabel(accessState?.admin_role, accessState?.master_admin_position)}
+            </span>
+          </div>
+        </div>
       ) : null}
 
       {/* Pending Master Admin Appointment Banner (for existing approved Normal Admins) */}
@@ -840,7 +1033,7 @@ export function AdminPortal() {
         </section>
       ) : null}
 
-      {navItems.length === 0 ? (
+      {visibleNavIds.length === 0 ? (
         <section className="glass-card rounded-[28px] p-8 text-center space-y-3">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FCEAE6] text-[#9E3520]">
             <ShieldAlert className="h-6 w-6" />
@@ -936,6 +1129,8 @@ export function AdminPortal() {
           settings={settings}
           summary={summary}
           canManage={hasAdminPermission(accessState, 'dashboard', 'manage')}
+          requestedSection={dashboardSection === 'overview' ? null : dashboardSection}
+          onSectionChange={(nextSection) => setDashboardSection(nextSection)}
           onSendHostelToReady={handleSendHostelToReady}
           onReleaseDispatch={handleReleaseDispatch}
           onReopenDeliveredDispatch={handleReopenDeliveredDispatch}
@@ -956,6 +1151,7 @@ export function AdminPortal() {
         <AdminHostelsTab
           summary={summary}
           users={db.users}
+          studentAdminAssignments={studentAdminAssignments}
           canManage={hasAdminPermission(accessState, 'hostels', 'manage')}
           onCreateHostel={(data) =>
             runAction(async () => {
@@ -986,6 +1182,7 @@ export function AdminPortal() {
           groupMemberships={groupMemberships}
           allHostels={db.hostels}
           allUsers={db.users}
+          studentAdminAssignments={studentAdminAssignments}
           canManage={hasAdminPermission(accessState, 'groups', 'manage')}
           onSuspendGroup={handleSuspendGroup}
           onReinstateGroup={handleReinstateGroup}
@@ -1044,10 +1241,16 @@ export function AdminPortal() {
         <AdminPeopleTab
           users={db.users}
           hostels={db.hostels}
+          stayGroups={stayGroups}
+          groupMemberships={groupMemberships}
+          studentAdminAssignments={studentAdminAssignments}
+          studentAdminAuditLogs={studentAdminAuditLogs}
           settings={settings}
           pendingDeletionCount={canRevoke ? pendingDeletionRequests.length : 0}
           canManage={hasAdminPermission(accessState, 'students', 'manage')}
           canRevoke={canRevoke}
+          onAssignStudentAdmin={handleAssignStudentAdmin}
+          onRemoveStudentAdmin={handleRemoveStudentAdmin}
           onOpenDeletionQueue={
             canRevoke
               ? () => {
@@ -1087,6 +1290,8 @@ export function AdminPortal() {
           liveSupabase={isUsingLiveSupabase()}
           inventorySchemaReady={isInventorySchemaReady()}
           canManage={hasAdminPermission(accessState, 'inventory', 'manage')}
+          requestedStockFilter={inventoryStockFilter}
+          onStockFilterChange={setInventoryStockFilter}
           onCreateCategory={async (payload) => {
             const created = await createInventoryCategory(payload);
             showToast(`Added category: ${created.name}`, { type: 'success' });
@@ -1263,11 +1468,22 @@ export function AdminPortal() {
         />
       )}
 
-      {navItems.length > 0 ? (
-        <MobileBottomNav
-          items={navItems}
-          activeId={deniedTab ? '' : activeTab}
-          onChange={selectTab}
+      {menuSections.length > 0 ? (
+        <AdminNavigationMenu
+          open={menuOpen}
+          onClose={closeMenu}
+          sections={menuSections}
+          activeTab={activeTab}
+          deniedTab={deniedTab}
+          dashboardSection={dashboardSection}
+          approvalsSubTab={approvalsSubTab}
+          inventoryFilter={inventoryStockFilter}
+          adminEmail={adminSession.email}
+          accessState={accessState}
+          refreshing={refreshing}
+          onNavigate={handleMenuNavigate}
+          onRefresh={handleManualRefresh}
+          onSignOut={handleSignOut}
         />
       ) : null}
     </div>
