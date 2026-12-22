@@ -1823,6 +1823,7 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       admAuditRes,
       studentAdminOverviewRes,
       financeOverviewRes,
+      mySaScopesRes,
     ] = await Promise.all([
       isMaster
         ? supabase
@@ -1911,6 +1912,7 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       canViewFinance
         ? supabase.rpc('admin_get_finance_overview')
         : emptyObj,
+      supabase.rpc('get_my_student_admin_scopes'),
     ]);
 
     if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
@@ -1948,6 +1950,9 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       )
         ? studentAdminOverviewRes.data.recent_logs
         : [];
+    }
+    if (!mySaScopesRes?.error && Array.isArray(mySaScopesRes?.data)) {
+      wave2Patch.myStudentAdminScopes = mySaScopesRes.data;
     }
     if (!financeOverviewRes?.error && financeOverviewRes?.data?.summary) {
       wave2Patch.finance_overview = {
@@ -2419,6 +2424,14 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
     if (isAdmin) {
       if (adminDataLoadedUid !== authUid) {
         adminDataLoadedUid = null;
+      }
+      if (Array.isArray(prefetchedStudentAdminScopes)) {
+        nextCache.myStudentAdminScopes = prefetchedStudentAdminScopes;
+      } else if (linkedUser && linkedUser.status === 'approved') {
+        const saRes = await supabase.rpc('get_my_student_admin_scopes');
+        if (myGen !== refreshGeneration) return;
+        nextCache.myStudentAdminScopes =
+          !saRes.error && Array.isArray(saRes.data) ? saRes.data : [];
       }
       const currentDay = Number(nextCache.app_settings.current_ramadan_day) || 14;
       remoteCache = nextCache;
