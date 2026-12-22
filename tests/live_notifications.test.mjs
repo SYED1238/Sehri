@@ -10,6 +10,7 @@ import {
   computeRiderLiveProgress,
   computeStudentLiveProgress,
   isAdminNotificationContext,
+  requestNotificationPermissionOnOpen,
   syncRiderLiveNotification,
   syncStudentLiveNotification,
 } from '../src/services/liveNotificationService.js';
@@ -226,5 +227,49 @@ describe('Payload stability, keyword parity with DelegationService & strict Admi
     const adminPortal = read('src/portals/AdminPortal.jsx');
     assert.match(adminPortal, /clearAllLiveNotifications/);
     assert.doesNotMatch(adminPortal, /syncStudentLiveNotification|syncRiderLiveNotification|enableLiveNotifications/);
+  });
+
+  test('requestNotificationPermissionOnOpen prompts on open for non-admin and skips admin', async () => {
+    const prevWindow = globalThis.window;
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    let promptCalls = 0;
+    const store = new Map();
+    const mockWindow = {
+      location: { pathname: '/' },
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+      Notification: {
+        permission: 'default',
+        async requestPermission() {
+          promptCalls += 1;
+          mockWindow.Notification.permission = 'granted';
+          return 'granted';
+        },
+      },
+    };
+    globalThis.window = mockWindow;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { serviceWorker: {} },
+      configurable: true,
+    });
+    try {
+      const blocked = await requestNotificationPermissionOnOpen('admin');
+      assert.equal(blocked.blocked, 'admin');
+      assert.equal(promptCalls, 0);
+
+      const granted = await requestNotificationPermissionOnOpen('recipient');
+      assert.equal(granted.ok, true);
+      assert.equal(granted.permission, 'granted');
+      assert.equal(promptCalls, 1);
+
+      const skipped = await requestNotificationPermissionOnOpen('recipient');
+      assert.equal(skipped.skipped, true);
+      assert.equal(promptCalls, 1);
+    } finally {
+      globalThis.window = prevWindow;
+      if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    }
   });
 });

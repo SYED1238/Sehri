@@ -526,6 +526,42 @@ export async function clearAllLiveNotifications() {
   }
 }
 
+export async function requestNotificationPermissionOnOpen(portal = null) {
+  if (isAdminNotificationContext(portal)) {
+    return { skipped: true, blocked: 'admin' };
+  }
+  const Notif = getNotificationApi();
+  if (!Notif || !isLiveNotificationSupported()) {
+    return { skipped: true, permission: 'unsupported' };
+  }
+  if (Notif.permission !== 'default') {
+    return { skipped: true, permission: Notif.permission };
+  }
+
+  let perm = 'default';
+  try {
+    perm = await Notif.requestPermission();
+  } catch {
+    perm = Notif.permission || 'default';
+  }
+
+  if (perm === 'granted') {
+    try {
+      if (window.localStorage.getItem(PREF_KEYS.recipient) === null) {
+        writePortalPref('recipient', true);
+      }
+      if (window.localStorage.getItem(PREF_KEYS.rider) === null) {
+        writePortalPref('rider', true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { ok: true, permission: 'granted' };
+  }
+
+  return { ok: false, permission: perm };
+}
+
 export async function enableLiveNotifications(portal) {
   if (!isSupportedPortal(portal) || isAdminNotificationContext(portal)) {
     return { ok: false, error: 'Live status notifications are only for Students and Riders.' };

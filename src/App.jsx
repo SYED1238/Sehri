@@ -1,11 +1,18 @@
-import React, { Component, Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { Component, Suspense, lazy, useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Bell, X } from 'lucide-react';
 import { ToastProvider } from './components/ToastProvider';
 import { AdminNavProvider } from './components/AdminNavBridge';
 import { PortalNavbar } from './components/PortalNavbar';
 import { PlatformGate } from './components/PlatformGate';
 import { useMarkazState } from './hooks/useMarkazState';
 import { getPortalHomePath } from './services/authService';
+import {
+  getLiveNotificationPermission,
+  isAdminNotificationContext,
+  isLiveNotificationSupported,
+  requestNotificationPermissionOnOpen,
+} from './services/liveNotificationService';
 import { RecipientPortal } from './portals/RecipientPortal';
 import { DeleteAccountPage } from './pages/DeleteAccountPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
@@ -115,6 +122,122 @@ function PortalRouteGuard({ portal, auth, children }) {
   return children;
 }
 
+const NOTIF_AUTO_ASKED_KEY = 'markaz_notif_auto_asked_v1';
+const NOTIF_BANNER_DISMISSED_KEY = 'markaz_notif_banner_dismissed_v1';
+
+function NotificationPromptOnOpen({ activePortal, resolving = false }) {
+  const { pathname } = useLocation();
+  const [showTapBanner, setShowTapBanner] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const isExcludedRoute =
+    activePortal === 'admin' ||
+    isAdminNotificationContext(activePortal) ||
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/privacy-policy') ||
+    pathname.startsWith('/delete-account');
+
+  useEffect(() => {
+    if (resolving || isExcludedRoute || !isLiveNotificationSupported()) {
+      if (isExcludedRoute) setShowTapBanner(false);
+      return undefined;
+    }
+    if (getLiveNotificationPermission() !== 'default') {
+      setShowTapBanner(false);
+      return undefined;
+    }
+
+    let dismissed = false;
+    let alreadyAsked = false;
+    try {
+      dismissed = window.sessionStorage.getItem(NOTIF_BANNER_DISMISSED_KEY) === '1';
+      alreadyAsked = window.sessionStorage.getItem(NOTIF_AUTO_ASKED_KEY) === '1';
+    } catch {
+      // ignore storage errors
+    }
+
+    if (alreadyAsked) {
+      if (!dismissed) setShowTapBanner(true);
+      return undefined;
+    }
+
+    try {
+      window.sessionStorage.setItem(NOTIF_AUTO_ASKED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+
+    let cancelled = false;
+    void requestNotificationPermissionOnOpen(activePortal).then((res) => {
+      if (cancelled) return;
+      if (res?.permission === 'default' && !dismissed) {
+        setShowTapBanner(true);
+      } else {
+        setShowTapBanner(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePortal, resolving, isExcludedRoute]);
+
+  if (resolving || isExcludedRoute || !showTapBanner) return null;
+
+  const handleAllow = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await requestNotificationPermissionOnOpen(activePortal);
+      if (getLiveNotificationPermission() !== 'default') {
+        setShowTapBanner(false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismiss = () => {
+    setShowTapBanner(false);
+    try {
+      window.sessionStorage.setItem(NOTIF_BANNER_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  return (
+    <div className="no-print mx-auto max-w-[1160px] px-3 pt-3 sm:px-6">
+      <div className="flex items-center justify-between gap-2.5 rounded-full border border-[#DFD5C5] bg-[#191817] px-3.5 py-2 text-[#FAF7F1] shadow-sm">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <Bell className="h-3.5 w-3.5 shrink-0 text-[#F3B34F]" />
+          <span className="truncate font-semibold">
+            Allow notifications for live Sehri updates
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAllow()}
+            className="cursor-pointer rounded-full bg-[#E66B50] px-3.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-[#D4583D] disabled:opacity-60"
+          >
+            {busy ? '...' : 'Allow'}
+          </button>
+          <button
+            type="button"
+            onClick={handleDismiss}
+            aria-label="Dismiss notification prompt"
+            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[#FAF7F1]/75 transition hover:bg-white/15 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AppShell() {
   const { settings, auth } = useMarkazState();
   const fallbackTarget = auth?.activePortal ? getPortalHomePath(auth.activePortal) : '/';
@@ -123,6 +246,10 @@ function AppShell() {
     <PlatformGate settings={settings}>
       <div className="min-h-screen">
         <PortalNavbar settings={settings} auth={auth} />
+        <NotificationPromptOnOpen
+          activePortal={auth?.activePortal || null}
+          resolving={Boolean(auth?.resolving)}
+        />
         <main className="px-3 pt-4 sm:px-6 sm:pt-6">
           <Suspense fallback={<RouteLoadingFallback />}>
             <Routes>
