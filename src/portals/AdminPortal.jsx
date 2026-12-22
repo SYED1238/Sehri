@@ -1031,98 +1031,37 @@ export function AdminPortal() {
 
   return (
     <div className="mx-auto max-w-[1220px] space-y-4 pb-28 sm:space-y-5 sm:pb-14">
-      {/* Compact Active Section Bar (opens the 3-line organized menu drawer) */}
-      {visibleNavIds.length > 0 ? (
-        <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#FAF7F1]/90 px-3 py-2 shadow-xs backdrop-blur-sm sm:px-4 sm:py-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => setMenuOpen(true)}
-              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 text-left transition hover:opacity-80"
-              aria-label="Switch Admin section"
-            >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
-                <Menu className="h-3.5 w-3.5" />
-              </span>
-              <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                <span className="truncate font-bold text-[#82786F]">
-                  {activeLocation.sectionTitle}
-                </span>
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C9B9A2]" />
-                <span className="truncate font-display font-extrabold text-[#191817]">
-                  {activeLocation.itemLabel}
-                </span>
-              </span>
-            </button>
-
-            {showDesktopSectionPills ? (
-              <div className="hidden flex-wrap items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1 sm:flex">
-                {activeSectionObj.items.map((item) => {
-                  const ItemIcon = item.icon;
-                  const isActive = isMenuItemActive(item);
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => handleMenuNavigate(item)}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold transition ${
-                        isActive
-                          ? 'bg-[#E66B50] text-[#FAF7F1] shadow-xs'
-                          : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
-                      }`}
-                    >
-                      <ItemIcon className="h-3.5 w-3.5" />
-                      <span>{item.shortLabel || item.label}</span>
-                      {item.count > 0 ? (
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold tabular-nums ${
-                            isActive ? 'bg-[#FAF7F1] text-[#191817]' : 'bg-[#F3B34F] text-[#191817]'
-                          }`}
-                        >
-                          {item.count}
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {activeTab !== 'approvals' &&
-            visibleApprovalsBadge > 0 &&
-            allowedApprovalSubTabs.length > 0 ? (
+      {/* Desktop sub-section switcher for multi-tab sections (Directory & Account) */}
+      {visibleNavIds.length > 0 && showDesktopSectionPills ? (
+        <div className="no-print hidden flex-wrap items-center gap-1.5 rounded-[22px] border border-[#DFD5C5] bg-[#FAF7F1]/90 p-1.5 shadow-xs backdrop-blur-sm sm:inline-flex">
+          {activeSectionObj.items.map((item) => {
+            const ItemIcon = item.icon;
+            const isActive = isMenuItemActive(item);
+            return (
               <button
+                key={item.key}
                 type="button"
-                onClick={() => {
-                  const nextSub = pickNextAllowedApprovalSubTab();
-                  if (nextSub) setApprovalsSubTab(nextSub);
-                  selectTab('approvals');
-                }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#F3B34F]/70 bg-[#FFF4DC] px-2.5 py-1 text-[11px] font-extrabold text-[#8B5A12] transition hover:bg-[#F3B34F]/30 tabular-nums"
+                onClick={() => handleMenuNavigate(item)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                  isActive
+                    ? 'bg-[#E66B50] text-[#FAF7F1] shadow-xs'
+                    : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
+                }`}
               >
-                <BellRing className="h-3 w-3 shrink-0 text-[#D9822B]" />
-                <span>{visibleApprovalsBadge}</span>
-                <span className="hidden sm:inline">pending</span>
+                <ItemIcon className="h-3.5 w-3.5" />
+                <span>{item.shortLabel || item.label}</span>
+                {item.count > 0 ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold tabular-nums ${
+                      isActive ? 'bg-[#FAF7F1] text-[#191817]' : 'bg-[#F3B34F] text-[#191817]'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                ) : null}
               </button>
-            ) : null}
-
-            <button
-              type="button"
-              onClick={handleManualRefresh}
-              disabled={refreshing}
-              title="Sync latest data"
-              aria-label="Sync latest data"
-              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[#DFD5C5] bg-[#EDE5D8] text-[#191817] transition hover:bg-[#E5DAC8] disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
-
-            <span className="hidden rounded-full bg-[#191817] px-3 py-1 text-[10.5px] font-bold text-[#F3B34F] md:inline-flex">
-              {formatAdminRoleLabel(accessState?.admin_role, accessState?.master_admin_position)}
-            </span>
-          </div>
+            );
+          })}
         </div>
       ) : null}
 

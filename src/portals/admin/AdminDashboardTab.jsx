@@ -264,7 +264,7 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
             type="button"
             disabled={busy}
             onClick={() => onSendReady(hostel.id, hostel.name, packagesToPack)}
-            className="fb-btn-coral min-h-[44px] w-full px-5 py-2 text-xs sm:ml-auto sm:w-auto"
+            className="fb-btn-coral hidden min-h-[44px] w-full px-5 py-2 text-xs sm:ml-auto sm:inline-flex sm:w-auto"
           >
             {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
