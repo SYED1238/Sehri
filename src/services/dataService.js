@@ -9499,6 +9499,98 @@ export async function studentAdminSetHeadcount({
   });
 }
 
+export async function adminSetHostelHeadcount({
+  hostelId,
+  count,
+  ramadanDay = null,
+  _localActorEmail = null,
+}) {
+  const isReset = count === null || count === undefined || count === '';
+  const parsedCount = isReset ? null : Math.trunc(Number(count));
+  if (!isReset && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
+    throw new Error('Enter a valid non-negative number.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_set_hostel_headcount', {
+      p_hostel_id: hostelId,
+      p_count: parsedCount,
+      p_ramadan_day: ramadanDay ? Number(ramadanDay) : null,
+    });
+    if (error) throw error;
+    const dayNum = Number(data?.ramadan_day || ramadanDay || remoteCache.app_settings?.current_ramadan_day || 14);
+    const others = (remoteCache.hostel_headcount_overrides || []).filter(
+      (h) => !(h.hostel_id === hostelId && Number(h.ramadan_day) === dayNum)
+    );
+    remoteCache = {
+      ...remoteCache,
+      hostel_headcount_overrides: data?.override ? [...others, data.override] : others,
+    };
+    emitDataChange();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = getLocalActorContext(db, _localActorEmail);
+  const canEdit =
+    actor.is_master ||
+    (actor.role === ADMIN_ROLES.NORMAL &&
+      actor.admin_profile &&
+      (db.admin_permissions || []).some(
+        (p) =>
+          p.admin_profile_id === actor.admin_profile.id &&
+          ['dashboard', 'students', 'groups'].includes(p.module_key) &&
+          p.can_manage
+      ));
+  if (!canEdit) {
+    throw new Error('Permission denied: Admin manage permission required.');
+  }
+
+  const hostel = (db.hostels || []).find((h) => h.id === hostelId && h.status === 'approved');
+  if (!hostel) throw new Error('Approved hostel or group location not found.');
+
+  const settings = db.app_settings || {};
+  const currentDay = Number(settings.current_ramadan_day) || 14;
+  const day = ramadanDay ? Number(ramadanDay) : currentDay;
+  if (!Number.isInteger(day) || day < currentDay || day > 30) {
+    throw new Error('Past Ramadan days are locked.');
+  }
+
+  const existing = Array.isArray(db.hostel_headcount_overrides)
+    ? db.hostel_headcount_overrides
+    : [];
+  const others = existing.filter(
+    (h) => !(h.hostel_id === hostelId && Number(h.ramadan_day) === day)
+  );
+
+  if (isReset) {
+    writeLocalDb({ ...db, hostel_headcount_overrides: others });
+    return { ok: true, hostel_id: hostelId, ramadan_day: day, override: null };
+  }
+
+  const totalMembers = (db.users || [])
+    .filter((u) => u.hostel_id === hostelId && u.status === 'approved')
+    .reduce((sum, u) => sum + (Number(u.people_count) || 1), 0);
+  if (parsedCount < 0 || parsedCount > totalMembers) {
+    throw new Error(`Enter a number between 0 and ${totalMembers}.`);
+  }
+
+  const group = (db.stay_groups || []).find((g) => g.location_hostel_id === hostelId);
+  const entry = {
+    id: generateId('hho'),
+    hostel_id: hostelId,
+    ramadan_day: day,
+    override_count: parsedCount,
+    scope_type: group ? 'group' : 'hostel',
+    scope_id: group ? group.id : hostelId,
+    set_by_user_id: actor.user_id || null,
+    set_by_name: actor.full_name || actor.email || 'Admin',
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalDb({ ...db, hostel_headcount_overrides: [...others, entry] });
+  return { ok: true, hostel_id: hostelId, ramadan_day: day, override: entry };
+}
+
 // ============================================================================
 // ADMIN FINANCE & FUNDS (MASJIDS, ORGANIZATIONS, PAYMENTS & PURCHASES)
 // ============================================================================

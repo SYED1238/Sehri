@@ -389,6 +389,12 @@ export function StudentAdminsSection({
             </span>
           </div>
 
+          <p className="rounded-[16px] border border-[#F3B34F]/55 bg-[#FFF8E6] px-3.5 py-2.5 text-[11.5px] font-medium text-[#8B5A12]">
+            Assigned regular students see the <strong>Manage</strong> tab in the Student Portal (<code>/</code>)
+            to enter today&apos;s headcount. Markaz Admin accounts stay in <code>/admin</code> and can update
+            any hostel or group directly with <strong>Set actual count</strong> on Kitchen Overview.
+          </p>
+
           {!selectedUser ? (
             <div className="space-y-2">
               <div className="relative">

@@ -20,6 +20,7 @@ import {
   acceptMasterAdminInvitation,
   addFinanceContribution,
   adjustInventoryItemQuantity,
+  adminSetHostelHeadcount,
   approveAndPurgeDeletionRequest,
   approveGroupJoinRequest,
   approveGroupRequest,
@@ -1211,6 +1212,14 @@ export function AdminPortal() {
           requestedSection={dashboardSection === 'overview' ? null : dashboardSection}
           onSectionChange={(nextSection) => setDashboardSection(nextSection)}
           onSendHostelToReady={handleSendHostelToReady}
+          onSetHostelHeadcount={({ hostelId, hostelName, count, ramadanDay }) =>
+            runAction(
+              () => adminSetHostelHeadcount({ hostelId, count, ramadanDay }),
+              count === null
+                ? `Reset ${hostelName} to automatic count`
+                : `Set ${hostelName} count to ${count}`
+            )
+          }
           onReleaseDispatch={handleReleaseDispatch}
           onReopenDeliveredDispatch={handleReopenDeliveredDispatch}
           onOpenApprovals={

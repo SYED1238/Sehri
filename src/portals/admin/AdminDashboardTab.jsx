@@ -9,6 +9,7 @@ import {
   ChefHat,
   Clock,
   CornerDownRight,
+  Edit3,
   History,
   Loader2,
   Package,
@@ -68,7 +69,15 @@ function formatFullTimestamp(iso) {
  * Touch-friendly swipe-right track paired with an accessible desktop/keyboard button
  * to move a single hostel from Preparing -> Ready to Dispatch.
  */
-function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSendReady }) {
+function PreparingHostelCard({
+  row,
+  isInteractive,
+  readOnlyMessage,
+  busy,
+  onSendReady,
+  onSetHeadcount,
+  selectedDay,
+}) {
   const {
     hostel,
     parentHostel,
@@ -86,6 +95,52 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
   const draggingRef = useRef(false);
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [editingCount, setEditingCount] = useState(false);
+  const [countDraft, setCountDraft] = useState('');
+  const [countBusy, setCountBusy] = useState(false);
+
+  const openEditCount = () => {
+    setCountDraft(String(activeCount));
+    setEditingCount(true);
+  };
+
+  const handleSaveCount = async (e) => {
+    e.preventDefault();
+    if (!onSetHeadcount || countBusy) return;
+    const trimmed = String(countDraft).trim();
+    const parsed = Number(trimmed);
+    if (trimmed === '' || !Number.isInteger(parsed) || parsed < 0 || parsed > approvedResidents) {
+      return;
+    }
+    setCountBusy(true);
+    try {
+      const ok = await onSetHeadcount({
+        hostelId: hostel.id,
+        hostelName: hostel.name,
+        count: parsed,
+        ramadanDay: selectedDay,
+      });
+      if (ok !== false) setEditingCount(false);
+    } finally {
+      setCountBusy(false);
+    }
+  };
+
+  const handleResetCount = async () => {
+    if (!onSetHeadcount || countBusy) return;
+    setCountBusy(true);
+    try {
+      const ok = await onSetHeadcount({
+        hostelId: hostel.id,
+        hostelName: hostel.name,
+        count: null,
+        ramadanDay: selectedDay,
+      });
+      if (ok !== false) setEditingCount(false);
+    } finally {
+      setCountBusy(false);
+    }
+  };
 
   const canSwipe = isInteractive && !busy;
 
@@ -215,6 +270,78 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
         </div>
       </div>
 
+      {isInteractive && onSetHeadcount ? (
+        editingCount ? (
+          <form
+            onSubmit={(e) => void handleSaveCount(e)}
+            className="flex flex-wrap items-center gap-2 rounded-[16px] border border-[#B9DBC9] bg-[#EAF6EF] p-2.5"
+          >
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={approvedResidents}
+              autoFocus
+              disabled={countBusy}
+              value={countDraft}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setCountDraft(e.target.value)}
+              placeholder={`0–${approvedResidents}`}
+              aria-label={`Actual count for ${hostel.name}`}
+              className="fb-input min-w-[84px] flex-1 bg-white py-1.5 text-center text-sm font-extrabold tabular-nums"
+            />
+            <button
+              type="submit"
+              disabled={countBusy}
+              className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-full bg-[#17593A] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#134A30] disabled:opacity-60"
+            >
+              {countBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              <span>Save</span>
+            </button>
+            {headcountOverride ? (
+              <button
+                type="button"
+                disabled={countBusy}
+                onClick={() => void handleResetCount()}
+                className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-white px-3 py-1.5 text-xs font-bold text-[#5C544D] hover:text-[#191817]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setEditingCount(false)}
+              className="cursor-pointer px-2 text-xs font-bold text-[#5C544D] hover:text-[#191817]"
+            >
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={openEditCount}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-3 py-1.5 text-[11px] font-bold text-[#191817] transition hover:border-[#17593A] hover:bg-[#EAF6EF] hover:text-[#17593A]"
+            >
+              <Edit3 className="h-3 w-3 text-[#E66B50]" />
+              <span>Set actual count</span>
+            </button>
+            {headcountOverride ? (
+              <button
+                type="button"
+                disabled={countBusy}
+                onClick={() => void handleResetCount()}
+                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-bold text-[#82786F] hover:text-[#191817]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset auto</span>
+              </button>
+            ) : null}
+          </div>
+        )
+      ) : null}
+
       {isInteractive ? (
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
           {/* Touch-friendly Swipe to Ready track */}
@@ -295,6 +422,7 @@ export function AdminDashboardTab({
   requestedSection = null,
   onSectionChange,
   onSendHostelToReady,
+  onSetHostelHeadcount,
   onReleaseDispatch,
   onReopenDeliveredDispatch,
   onOpenApprovals,
@@ -748,6 +876,8 @@ export function AdminDashboardTab({
                   }
                   busy={busyHostelId === row.hostel.id}
                   onSendReady={handleSendReady}
+                  onSetHeadcount={onSetHostelHeadcount}
+                  selectedDay={selectedDay}
                 />
               ))}
             </div>

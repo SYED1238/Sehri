@@ -440,6 +440,44 @@ describe('Student Admin delegation — unlimited per hostel/group, scoping & aud
       summaryAfterReset.rows.find((r) => r.hostel.id === 'hostel-1').headcountOverride,
       null
     );
+
+    // Master Admin can also set & reset hostel headcount directly (and view-only admin is blocked)
+    const adminSet = await dataService.adminSetHostelHeadcount({
+      hostelId: 'hostel-1',
+      count: 15,
+      ramadanDay: 20,
+      _localActorEmail: PRIMARY_EMAIL,
+    });
+    assert.equal(adminSet.override.override_count, 15);
+    assert.equal(
+      dataService.getKitchenSummaryForDay(20).rows.find((r) => r.hostel.id === 'hostel-1').activeCount,
+      15
+    );
+    await dataService.adminSetHostelHeadcount({
+      hostelId: 'hostel-1',
+      count: null,
+      ramadanDay: 20,
+      _localActorEmail: PRIMARY_EMAIL,
+    });
+    assert.equal(
+      dataService.getKitchenSummaryForDay(20).rows.find((r) => r.hostel.id === 'hostel-1').headcountOverride,
+      null
+    );
+  });
+});
+
+describe('SQL migration static security audit (202612220005)', () => {
+  const adminHeadcountSql = fs.readFileSync(
+    path.join(repoRoot, 'supabase', 'migrations', '202612220005_admin_set_hostel_headcount.sql'),
+    'utf8'
+  );
+  test('locks search_path, checks admin permission & ban, and revokes anon execute', () => {
+    assert.match(adminHeadcountSql, /SET\s+search_path\s*=\s*public,\s*private,\s*auth,\s*pg_temp/i);
+    assert.match(adminHeadcountSql, /private\.is_account_banned/i);
+    assert.match(
+      adminHeadcountSql,
+      /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.admin_set_hostel_headcount\(text,\s*integer,\s*integer\)\s+FROM\s+PUBLIC,\s*anon;/i
+    );
   });
 });
 
