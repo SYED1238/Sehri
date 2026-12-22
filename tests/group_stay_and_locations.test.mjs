@@ -701,6 +701,63 @@ describe('Group Stay Creation (Independent & Beside), Join Lifecycle & Kitchen/R
     assert.equal(dataService.getUserById(memberC.id).hostel_id, null);
     assert.equal(dataService.getMyGroupState(memberC.email).past_membership.status, 'removed');
   });
+
+  test('fetchApprovedGroupsDirectory returns only approved groups with zero member PII', async () => {
+    const leaderA = await dataService.saveRecipientProfile({
+      email: 'dir.leader.a@example.com',
+      full_name: 'Dir Leader A',
+      phone: '+91 98450 90101',
+    });
+    const createdA = await dataService.createGroupRequest({
+      userEmail: leaderA.email,
+      groupName: 'Approved Browse Group',
+      location: {
+        name: 'Lane 4 Flat',
+        address: 'Frazer Town',
+        landmark: 'Near Park Gate',
+        lat: 12.997,
+        lng: 77.614,
+        location_confirmed: true,
+        pickup_phone: '+91 98450 90101',
+        notes: '[type:Flat]',
+      },
+    });
+    // Pending group must NOT appear in approved groups directory
+    const beforeApprove = await dataService.fetchApprovedGroupsDirectory();
+    assert.equal(beforeApprove.length, 0);
+
+    await dataService.markLocationReviewed(createdA.group.location.id, 'admin@markaz.org');
+    await dataService.approveGroupRequest(createdA.group.id);
+
+    const list = await dataService.fetchApprovedGroupsDirectory();
+    assert.equal(list.length, 1);
+    assert.equal(list[0].group_name, 'Approved Browse Group');
+    assert.equal('email' in list[0], false);
+    assert.equal('phone' in list[0], false);
+    assert.equal('lat' in list[0], false);
+    assert.equal('leader_name' in list[0], false);
+
+    // Suspended group must disappear immediately
+    await dataService.suspendGroup(createdA.group.id, 'Audit pause');
+    const afterSuspend = await dataService.fetchApprovedGroupsDirectory();
+    assert.equal(afterSuspend.length, 0);
+  });
+});
+
+describe('Static SQL & Security audit — 202612220004_approved_groups_directory.sql', () => {
+  const dirSql = fs.readFileSync(
+    path.join(repoRoot, 'supabase', 'migrations', '202612220004_approved_groups_directory.sql'),
+    'utf8'
+  );
+
+  test('locks search_path, checks auth & ban, and revokes PUBLIC/anon execute', () => {
+    assert.match(dirSql, /SET\s+search_path\s*=\s*public,\s*private,\s*auth,\s*pg_temp/i);
+    assert.match(dirSql, /private\.is_account_banned/i);
+    assert.match(
+      dirSql,
+      /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.get_approved_groups_directory\(\)\s+FROM\s+PUBLIC,\s*anon;/i
+    );
+  });
 });
 
 describe('Static SQL & Security audit — 202612190004_group_stay_and_location_review.sql', () => {

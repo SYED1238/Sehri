@@ -7068,6 +7068,57 @@ export async function lookupApprovedGroup(groupCode) {
   };
 }
 
+export async function fetchApprovedGroupsDirectory() {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('get_approved_groups_directory');
+    if (error) {
+      if (isMissingFunctionError(error, 'get_approved_groups_directory')) {
+        return [];
+      }
+      throw error;
+    }
+    return Array.isArray(data) ? data : [];
+  }
+
+  const db = readLocalDb();
+  const approvedGroups = (db.stay_groups || [])
+    .filter((g) => g.status === 'approved' && g.group_code)
+    .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+
+  const results = [];
+  for (const group of approvedGroups) {
+    const hostel = db.hostels.find(
+      (h) =>
+        h.id === group.location_hostel_id &&
+        h.status === 'approved' &&
+        (h.location_scope || 'directory') === 'group_private'
+    );
+    if (!hostel) continue;
+    const parentHostel = hostel.parent_hostel_id
+      ? db.hostels.find((h) => h.id === hostel.parent_hostel_id) || null
+      : null;
+    const memberCount = (db.group_memberships || []).filter(
+      (m) => m.group_id === group.id && m.status === 'active'
+    ).length;
+
+    results.push({
+      found: true,
+      group_id: group.id,
+      group_code: group.group_code,
+      group_name: group.group_name,
+      status: group.status,
+      building_name: hostel.name,
+      place_type: extractPlaceTypeFromHostel(hostel),
+      address_summary: hostel.address,
+      landmark: hostel.landmark,
+      is_beside_hostel: Boolean(hostel.parent_hostel_id),
+      parent_hostel_name: parentHostel?.name || null,
+      member_count: memberCount,
+    });
+  }
+  return results;
+}
+
 export async function requestGroupJoin({ groupCode, userEmail = '' }) {
   const code = normalizeGroupCode(groupCode);
   if (!isValidGroupCode(code)) {

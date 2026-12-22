@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -30,6 +30,7 @@ import {
   normalizeGroupCode,
   parseHostelMeta,
 } from '../../utils/hostelUtils';
+import { fetchApprovedGroupsDirectory } from '../../services/dataService';
 import { GroupCreationForm } from './GroupCreationForm';
 
 /**
@@ -71,11 +72,52 @@ export function GroupStayPanel({
   const [lookupError, setLookupError] = useState('');
   const [panelError, setPanelError] = useState('');
   const [showJoinRetry, setShowJoinRetry] = useState(false);
+  const [directoryGroups, setDirectoryGroups] = useState([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState('');
 
   const activeMembership = groupState?.active_membership || null;
   const group = groupState?.group || null;
   const latestJoinReq = groupState?.latest_join_request || null;
   const pastMembership = groupState?.past_membership || null;
+  const isJoinViewOpen = Boolean(
+    !(activeMembership && group) &&
+      group?.status !== 'pending' &&
+      action !== 'resubmit' &&
+      action !== 'create' &&
+      (embeddedMode === 'join' || action === 'join' || showJoinRetry)
+  );
+
+  const loadDirectoryGroups = useCallback(async () => {
+    setDirectoryLoading(true);
+    try {
+      const list = await fetchApprovedGroupsDirectory();
+      setDirectoryGroups(Array.isArray(list) ? list : []);
+    } catch {
+      setDirectoryGroups([]);
+    } finally {
+      setDirectoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isJoinViewOpen) {
+      void loadDirectoryGroups();
+    }
+  }, [isJoinViewOpen, loadDirectoryGroups]);
+
+  const filteredDirectoryGroups = useMemo(() => {
+    const q = directorySearch.trim().toLowerCase();
+    if (!q) return directoryGroups;
+    return directoryGroups.filter(
+      (g) =>
+        String(g.group_name || '').toLowerCase().includes(q) ||
+        String(g.group_code || '').toLowerCase().includes(q) ||
+        String(g.building_name || '').toLowerCase().includes(q) ||
+        String(g.landmark || '').toLowerCase().includes(q) ||
+        String(g.address_summary || '').toLowerCase().includes(q)
+    );
+  }, [directoryGroups, directorySearch]);
 
   const handleCopyCode = async (code) => {
     try {
@@ -491,7 +533,8 @@ export function GroupStayPanel({
                 Join an Approved Group
               </h3>
               <p className="text-[11px] font-medium text-[#5C544D]">
-                Enter the Group ID shared by your group leader. Admin approval is required.
+                Pick an approved group below or enter a Group ID from your leader. Admin approval is
+                required.
               </p>
             </div>
           </div>
@@ -565,6 +608,95 @@ export function GroupStayPanel({
           )}
         </div>
 
+        {/* Available Approved Groups List (Zero Member PII) */}
+        {!lookupResult?.found ? (
+          <div className="rounded-[20px] border border-[#DFD5C5] bg-white p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#E66B50]" />
+                <p className="font-display text-xs font-extrabold text-[#191817] sm:text-sm">
+                  Available Groups ({directoryGroups.length})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={directoryLoading}
+                onClick={() => void loadDirectoryGroups()}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#FAF7F1] px-2.5 py-1 text-[10.5px] font-bold text-[#5C544D] transition hover:bg-[#EDE5D8] hover:text-[#191817] disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3 w-3 text-[#E66B50] ${directoryLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {directoryGroups.length > 3 ? (
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#82786F]" />
+                <input
+                  type="text"
+                  value={directorySearch}
+                  onChange={(e) => setDirectorySearch(e.target.value)}
+                  placeholder="Search group name, area, or Group ID..."
+                  className="fb-input bg-[#FAF7F1] py-2 pl-8 text-xs"
+                />
+              </div>
+            ) : null}
+
+            {directoryLoading && directoryGroups.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 py-5 text-xs font-semibold text-[#5C544D]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#E66B50]" />
+                <span>Loading approved groups...</span>
+              </div>
+            ) : filteredDirectoryGroups.length === 0 ? (
+              <p className="py-3 text-center text-xs font-medium text-[#82786F]">
+                {directoryGroups.length === 0
+                  ? 'No approved groups available yet.'
+                  : 'No groups match your search.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {filteredDirectoryGroups.map((g) => (
+                  <button
+                    key={g.group_id || g.group_code}
+                    type="button"
+                    onClick={() => {
+                      setLookupError('');
+                      setPanelError('');
+                      setLookupCode(g.group_code || '');
+                      setLookupResult({ ...g, found: true });
+                    }}
+                    className="group flex w-full cursor-pointer items-start justify-between gap-3 rounded-[16px] border border-[#DFD5C5] bg-[#FAF7F1] p-3.5 text-left transition hover:border-[#E66B50] hover:bg-[#FFF4F1]"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-display text-sm font-extrabold text-[#191817] group-hover:text-[#B64D36]">
+                          {g.group_name}
+                        </span>
+                        <span className="rounded-full border border-[#DFD5C5] bg-white px-2 py-0.5 text-[9.5px] font-bold text-[#5C544D]">
+                          {g.place_type || 'Group Stay'}
+                        </span>
+                      </div>
+                      <p className="truncate text-[11px] font-medium text-[#5C544D]">
+                        {g.building_name}
+                        {g.landmark ? ` • ${g.landmark}` : ''}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                        <span className="font-mono font-bold text-[#191817]">{g.group_code}</span>
+                        <span className="font-semibold text-[#17593A] tabular-nums">
+                          {g.member_count || 0} member{(g.member_count || 0) === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="shrink-0 self-center rounded-full bg-[#191817] px-3 py-1 text-[10.5px] font-extrabold text-[#F3B34F] transition group-hover:bg-[#E66B50] group-hover:text-white">
+                      Select
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+
         {/* Safe Preview Result (Zero Member PII) */}
         {lookupResult?.found ? (
           <div className="rounded-[22px] border border-[#B9DBC9] bg-[#EAF6EF] p-5 space-y-4">
@@ -583,9 +715,22 @@ export function GroupStayPanel({
                   {lookupResult.group_code}
                 </p>
               </div>
-              <span className="rounded-full border border-[#B9DBC9] bg-white px-3 py-1 text-[11px] font-extrabold text-[#17593A] tabular-nums">
-                {lookupResult.member_count} active member{lookupResult.member_count === 1 ? '' : 's'}
-              </span>
+              <div className="flex flex-col items-end gap-1.5">
+                <span className="rounded-full border border-[#B9DBC9] bg-white px-3 py-1 text-[11px] font-extrabold text-[#17593A] tabular-nums">
+                  {lookupResult.member_count} active member{lookupResult.member_count === 1 ? '' : 's'}
+                </span>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setLookupResult(null);
+                    setPanelError('');
+                  }}
+                  className="cursor-pointer text-[11px] font-bold text-[#17593A] underline underline-offset-2 hover:text-[#191817]"
+                >
+                  Choose another
+                </button>
+              </div>
             </div>
 
             <div className="rounded-[16px] border border-[#B9DBC9]/80 bg-white/85 p-3.5 text-xs space-y-1">
