@@ -110,7 +110,7 @@ export function AssignStudentAdminModal({
       onClose={onClose}
       eyebrow="STUDENT ADMIN DELEGATION"
       title={user ? `Student Admin: ${user.full_name}` : ''}
-      subtitle="Allows this student to view others in the chosen hostel or group and toggle their Sehri ON/OFF (multiple admins allowed)."
+      subtitle="Allows this student to see today's count for the chosen hostel or group and enter the actual number of people (multiple admins allowed)."
       maxWidth="max-w-lg"
     >
       {user ? (
@@ -385,7 +385,7 @@ export function StudentAdminsSection({
             </div>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-3 py-1 text-[11px] font-bold text-[#17593A]">
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span>Toggle ON/OFF Only • No /admin Access</span>
+              <span>Daily Headcount Only • No /admin Access</span>
             </span>
           </div>
 
@@ -563,7 +563,7 @@ export function StudentAdminsSection({
               Active Student Admins ({assignments.length})
             </h3>
             <p className="text-xs text-[#5C544D]">
-              Hostel &amp; group helpers who can turn students ON/OFF before the daily cutoff.
+              Hostel &amp; group helpers who can enter today&apos;s actual headcount before the daily cutoff.
             </p>
           </div>
           <div className="flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1">

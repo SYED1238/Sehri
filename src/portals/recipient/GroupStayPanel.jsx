@@ -264,7 +264,7 @@ export function GroupStayPanel({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-xs">
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
             <div className="rounded-[16px] border border-[#DFD5C5] bg-[#F5F0E7] p-3">
               <p className="text-[10px] font-bold tracking-[0.1em] text-[#5C544D] uppercase">
                 Group Leader
@@ -275,18 +275,10 @@ export function GroupStayPanel({
             </div>
             <div className="rounded-[16px] border border-[#DFD5C5] bg-[#F5F0E7] p-3">
               <p className="text-[10px] font-bold tracking-[0.1em] text-[#5C544D] uppercase">
-                Active Members
+                Members
               </p>
               <p className="mt-0.5 font-display font-extrabold text-[#191817] tabular-nums">
                 {group.member_count || 1} member{(group.member_count || 1) === 1 ? '' : 's'}
-              </p>
-            </div>
-            <div className="rounded-[16px] border border-[#DFD5C5] bg-[#F5F0E7] p-3">
-              <p className="text-[10px] font-bold tracking-[0.1em] text-[#5C544D] uppercase">
-                Delivery Privacy
-              </p>
-              <p className="mt-0.5 font-display font-extrabold text-[#17593A]">
-                Private Shared Stop
               </p>
             </div>
           </div>
@@ -306,30 +298,11 @@ export function GroupStayPanel({
                   <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E66B50]" />
                   <span>{loc.address}</span>
                 </p>
-                <p className="font-semibold text-[#B64D36]">Landmark: {loc.landmark}</p>
-                {meta?.cleanNotes ? <p>Delivery Note: {meta.cleanNotes}</p> : null}
-                <p className="font-mono text-[11px] font-bold text-[#191817] tabular-nums">
-                  {formatExactCoords(loc.lat, loc.lng, 6)}
-                </p>
+                {loc.landmark ? (
+                  <p className="font-semibold text-[#B64D36]">Landmark: {loc.landmark}</p>
+                ) : null}
+                {meta?.cleanNotes ? <p>Note: {meta.cleanNotes}</p> : null}
               </div>
-
-              <HostelsOverviewMap
-                markers={[
-                  {
-                    id: loc.id,
-                    name: loc.name,
-                    address: loc.address,
-                    landmark: loc.landmark,
-                    parentName: loc.parent_hostel_name || '',
-                    lat: loc.lat,
-                    lng: loc.lng,
-                    badgeText: group.group_name,
-                    color: isSuspended ? 'amber' : 'coral',
-                    pulse: !isSuspended,
-                  },
-                ]}
-                heightClass="h-56"
-              />
 
               <div className="flex flex-wrap items-center gap-2">
                 <a
@@ -354,11 +327,6 @@ export function GroupStayPanel({
               </div>
             </div>
           ) : null}
-
-          <p className="text-[11px] font-medium text-[#82786F]">
-            Each group member manages their own daily Sehri ON/OFF calendar individually. Contact
-            Markaz Admin for any group transfer or location change.
-          </p>
         </div>
       </div>
     );

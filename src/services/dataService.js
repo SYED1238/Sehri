@@ -19,6 +19,11 @@ import {
   isValidGroupCode,
 } from '../utils/hostelUtils.js';
 import {
+  computeFinanceOverview,
+  getTodayIstIsoDate,
+  toMoney,
+} from '../utils/financeUtils.js';
+import {
   ADMIN_PERMISSION_MODULES,
   ADMIN_ROLES,
   FORBIDDEN_NORMAL_ADMIN_MODULES,
@@ -355,7 +360,20 @@ let remoteCache = {
   myGroupState: { ...EMPTY_GROUP_STATE },
   student_admin_assignments: [],
   student_admin_audit_logs: [],
+  hostel_headcount_overrides: [],
   myStudentAdminScopes: [],
+  finance_overview: {
+    summary: {
+      total_promised: 0,
+      total_received: 0,
+      total_pending_promise: 0,
+      total_used: 0,
+      remaining_balance: 0,
+    },
+    sources: [],
+    contributions: [],
+    purchases: [],
+  },
   availability_overrides: [],
   daily_dispatches: [],
   rider_profiles: [],
@@ -784,6 +802,22 @@ function readLocalDb() {
     }
     if (!Array.isArray(parsed.student_admin_audit_logs)) {
       parsed.student_admin_audit_logs = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.hostel_headcount_overrides)) {
+      parsed.hostel_headcount_overrides = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.finance_fund_sources)) {
+      parsed.finance_fund_sources = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.finance_contributions)) {
+      parsed.finance_contributions = [];
+      migrated = true;
+    }
+    if (!Array.isArray(parsed.finance_purchases)) {
+      parsed.finance_purchases = [];
       migrated = true;
     }
     if (!Array.isArray(parsed.rider_profiles)) {
@@ -1348,6 +1382,22 @@ async function flushScopedRealtimeSync() {
       }
     }
 
+    if (scopes.has('headcount_overrides') && nextCache.isAdminVerified) {
+      const minDay = Math.max(1, Number(adminOverrideWindowStart) || 1);
+      const hhoRes = await supabase
+        .from('hostel_headcount_overrides')
+        .select('id,hostel_id,ramadan_day,override_count,scope_type,scope_id,set_by_name,updated_at')
+        .gte('ramadan_day', minDay)
+        .order('ramadan_day', { ascending: true });
+      if (!hhoRes.error && Array.isArray(hhoRes.data)) {
+        const preservedOlder = (nextCache.hostel_headcount_overrides || []).filter(
+          (h) => Number(h.ramadan_day) < minDay
+        );
+        nextCache.hostel_headcount_overrides = [...preservedOlder, ...hhoRes.data];
+        changed = true;
+      }
+    }
+
     if (changed) {
       remoteCache = nextCache;
       lastSyncedAt = Date.now();
@@ -1454,6 +1504,9 @@ function syncRealtimeSubscriptions() {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'group_join_requests' }, () => {
         scheduleRealtimeSync('groups');
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hostel_headcount_overrides' }, () => {
+        scheduleRealtimeSync('headcount_overrides');
       })
       .subscribe();
 
@@ -1639,16 +1692,21 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       hasAdminPermission(accessState, 'groups', 'view') ||
       hasAdminPermission(accessState, 'groups', 'approve') ||
       hasAdminPermission(accessState, 'dashboard', 'view');
+    const canViewHeadcountOverrides = canViewOverrides || canViewGroups;
     const canViewRiders =
       isMaster ||
       hasAdminPermission(accessState, 'riders', 'view') ||
       hasAdminPermission(accessState, 'riders', 'approve');
+    const canViewFinance =
+      isMaster ||
+      hasAdminPermission(accessState, 'finance', 'view') ||
+      hasAdminPermission(accessState, 'finance', 'manage');
 
     const emptyArr = Promise.resolve({ data: [], error: null });
     const emptyObj = Promise.resolve({ data: null, error: null });
 
     // Wave 1: Core dashboard & approval data (limits burst concurrency on Supabase Free tier)
-    const [hostelsRes, usersRes, ovrRes, boardRes, settingsRes] = await Promise.all([
+    const [hostelsRes, usersRes, ovrRes, boardRes, settingsRes, hhoRes] = await Promise.all([
       canViewHostels
         ? runAdminHostelSelect((cols) =>
             supabase
@@ -1695,6 +1753,13 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       canViewSettings
         ? supabase.from('app_settings').select(ADMIN_SETTINGS_COLUMNS).eq('id', 1).maybeSingle()
         : emptyObj,
+      canViewHeadcountOverrides
+        ? supabase
+            .from('hostel_headcount_overrides')
+            .select('id,hostel_id,ramadan_day,override_count,scope_type,scope_id,set_by_name,updated_at')
+            .gte('ramadan_day', minDay)
+            .order('ramadan_day', { ascending: true })
+        : emptyArr,
     ]);
 
     if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
@@ -1709,6 +1774,9 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
     }
     if (!ovrRes.error && Array.isArray(ovrRes.data)) {
       wave1Patch.availability_overrides = ovrRes.data;
+    }
+    if (!hhoRes.error && Array.isArray(hhoRes.data)) {
+      wave1Patch.hostel_headcount_overrides = hhoRes.data;
     }
     if (!boardRes.error && boardRes.data) {
       wave1Patch.daily_dispatches = Array.isArray(boardRes.data.dispatches)
@@ -1754,6 +1822,7 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       admPermsRes,
       admAuditRes,
       studentAdminOverviewRes,
+      financeOverviewRes,
     ] = await Promise.all([
       isMaster
         ? supabase
@@ -1839,6 +1908,9 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       canViewUsers || canViewGroups
         ? supabase.rpc('admin_get_student_admin_overview')
         : emptyObj,
+      canViewFinance
+        ? supabase.rpc('admin_get_finance_overview')
+        : emptyObj,
     ]);
 
     if (gen !== refreshGeneration || remoteCache.currentAuthUserId !== authUid) return;
@@ -1876,6 +1948,20 @@ async function loadAdminOperationalData({ gen, authUid, accessState, currentDay,
       )
         ? studentAdminOverviewRes.data.recent_logs
         : [];
+    }
+    if (!financeOverviewRes?.error && financeOverviewRes?.data?.summary) {
+      wave2Patch.finance_overview = {
+        summary: financeOverviewRes.data.summary,
+        sources: Array.isArray(financeOverviewRes.data.sources)
+          ? financeOverviewRes.data.sources
+          : [],
+        contributions: Array.isArray(financeOverviewRes.data.contributions)
+          ? financeOverviewRes.data.contributions
+          : [],
+        purchases: Array.isArray(financeOverviewRes.data.purchases)
+          ? financeOverviewRes.data.purchases
+          : [],
+      };
     }
     if (!delRes.error && Array.isArray(delRes.data)) {
       wave2Patch.deletion_requests = delRes.data;
@@ -2041,7 +2127,20 @@ async function runRefreshSupabaseData({ authSession = undefined, force = false, 
         myGroupState: { ...EMPTY_GROUP_STATE },
         student_admin_assignments: [],
         student_admin_audit_logs: [],
+        hostel_headcount_overrides: [],
         myStudentAdminScopes: [],
+        finance_overview: {
+          summary: {
+            total_promised: 0,
+            total_received: 0,
+            total_pending_promise: 0,
+            total_used: 0,
+            remaining_balance: 0,
+          },
+          sources: [],
+          contributions: [],
+          purchases: [],
+        },
         availability_overrides: [],
         daily_dispatches: [],
         rider_profiles: [],
@@ -2547,7 +2646,7 @@ export async function ensureAdminDayLoaded(ramadanDay) {
 
   const task = (async () => {
     try {
-      const [ovrRes, boardRes] = await Promise.all([
+      const [ovrRes, boardRes, hhoRes] = await Promise.all([
         fetchAllPages(
           (from, to) =>
             supabase
@@ -2563,10 +2662,15 @@ export async function ensureAdminDayLoaded(ramadanDay) {
           p_ramadan_day: dayNum,
           p_cycle_date: null,
         }),
+        supabase
+          .from('hostel_headcount_overrides')
+          .select('id,hostel_id,ramadan_day,override_count,scope_type,scope_id,set_by_name,updated_at')
+          .eq('ramadan_day', dayNum),
       ]);
 
       let changed = false;
       let nextOverrides = remoteCache.availability_overrides;
+      let nextHeadcountOverrides = remoteCache.hostel_headcount_overrides || [];
       let nextDispatches = remoteCache.daily_dispatches;
       let nextCycleHistory = remoteCache.cycleHistory;
 
@@ -2575,6 +2679,13 @@ export async function ensureAdminDayLoaded(ramadanDay) {
         nextOverrides = [
           ...nextOverrides.filter((o) => !byKey.has(`${o.user_id}:${Number(o.ramadan_day)}`)),
           ...ovrRes.data,
+        ];
+        changed = true;
+      }
+      if (!hhoRes.error && Array.isArray(hhoRes.data)) {
+        nextHeadcountOverrides = [
+          ...nextHeadcountOverrides.filter((h) => Number(h.ramadan_day) !== dayNum),
+          ...hhoRes.data,
         ];
         changed = true;
       }
@@ -2589,13 +2700,14 @@ export async function ensureAdminDayLoaded(ramadanDay) {
         }
         changed = true;
       }
-      if (!ovrRes.error && !boardRes.error) {
+      if (!ovrRes.error && !boardRes.error && !hhoRes.error) {
         loadedHistoricalDays.add(dayNum);
       }
       if (changed) {
         remoteCache = {
           ...remoteCache,
           availability_overrides: nextOverrides,
+          hostel_headcount_overrides: nextHeadcountOverrides,
           daily_dispatches: nextDispatches,
           cycleHistory: nextCycleHistory,
         };
@@ -5022,6 +5134,7 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate 
     hostels,
     users,
     availability_overrides,
+    hostel_headcount_overrides = [],
     daily_dispatches,
     rider_profiles = [],
     app_settings,
@@ -5087,6 +5200,13 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate 
     }
   }
 
+  const dayHeadcountOverridesMap = new Map();
+  for (const hho of hostel_headcount_overrides) {
+    if (Number(hho.ramadan_day) === dayNum) {
+      dayHeadcountOverridesMap.set(hho.hostel_id, hho);
+    }
+  }
+
   const dayDispatchesFiltered = getDispatchesForDay(dayNum, cycleDate);
   const dayDispatchMap = new Map();
   for (const disp of dayDispatchesFiltered) {
@@ -5128,6 +5248,17 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate 
       } else {
         activeCount += fullCount;
       }
+    }
+
+    const headcountOverride = dayHeadcountOverridesMap.get(hostel.id) || null;
+    if (
+      headcountOverride &&
+      headcountOverride.override_count !== null &&
+      headcountOverride.override_count !== undefined
+    ) {
+      const effective = Math.max(0, Number(headcountOverride.override_count) || 0);
+      activeCount = effective;
+      skippedCount = Math.max(0, approvedResidents - effective);
     }
 
     const packagesToPack =
@@ -5179,6 +5310,7 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate 
       activeCount,
       skippedCount,
       packagesToPack,
+      headcountOverride,
       dispatch,
     };
   });
@@ -5203,6 +5335,7 @@ export function getKitchenSummaryForDay(ramadanDay, now = new Date(), cycleDate 
         activeCount: 0,
         skippedCount: 0,
         packagesToPack: Number(enriched.meal_count_snapshot) || 0,
+        headcountOverride: dayHeadcountOverridesMap.get(hostel.id) || null,
         dispatch: enriched,
       });
     }
@@ -8818,9 +8951,13 @@ function buildLocalStudentAdminRoster(db, { scopeType, scopeId, ramadanDay = nul
     throw new Error('Invalid Ramadan day.');
   }
 
-  const rawDisp = (db.daily_dispatches || []).find(
+  const matchingDispatches = (db.daily_dispatches || []).filter(
     (d) => Number(d.ramadan_day) === day && d.hostel_id === locationHostelId
   );
+  const rawDisp =
+    matchingDispatches.find((d) => !d.cycle_closed_at) ||
+    matchingDispatches[matchingDispatches.length - 1] ||
+    null;
   const effectiveDisp = resolveEffectiveDispatch(rawDisp, {
     currentRamadanDay: currentDay,
     dispatchResetTime: settings.dispatch_reset_time || '06:00',
@@ -9155,4 +9292,536 @@ export async function studentAdminSetDaysAvailability({
     days_count: uniqueDays.length,
     changed_count: changedCount,
   };
+}
+
+function buildLocalStudentAdminHeadcount(db, { scopeType, scopeId, ramadanDay = null, userEmail = null }) {
+  const roster = buildLocalStudentAdminRoster(db, { scopeType, scopeId, ramadanDay, userEmail });
+  const day = Number(roster.ramadan_day);
+  const locationHostelId =
+    scopeType === 'hostel'
+      ? scopeId
+      : (db.stay_groups || []).find((g) => g.id === scopeId)?.location_hostel_id || scopeId;
+  const totalMembers = (roster.students || []).reduce(
+    (sum, s) => sum + (Number(s.people_count) || 1),
+    0
+  );
+  const calculatedAvailable = Number(roster.summary?.total_meals_on) || 0;
+  const ovr = (db.hostel_headcount_overrides || []).find(
+    (h) => h.hostel_id === locationHostelId && Number(h.ramadan_day) === day
+  );
+  const overrideCount =
+    ovr && ovr.override_count !== null && ovr.override_count !== undefined
+      ? Number(ovr.override_count)
+      : null;
+
+  return {
+    scope_type: roster.scope.scope_type,
+    scope_id: roster.scope.scope_id,
+    scope_name: roster.scope.scope_name,
+    location_hostel_id: locationHostelId,
+    ramadan_day: day,
+    current_ramadan_day: Number(roster.current_ramadan_day) || 14,
+    daily_cutoff_time: roster.daily_cutoff_time || '21:00',
+    total_members: totalMembers,
+    calculated_available: calculatedAvailable,
+    override_count: overrideCount,
+    effective_count: overrideCount !== null ? overrideCount : calculatedAvailable,
+    override_set_by: ovr?.set_by_name || null,
+    override_updated_at: ovr?.updated_at || null,
+    editable: Boolean(roster.editable),
+    lock_reason: roster.lock_reason || '',
+  };
+}
+
+export async function fetchStudentAdminHeadcount({
+  scopeType,
+  scopeId,
+  ramadanDay = null,
+  _localUserEmail = null,
+}) {
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_get_headcount', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_ramadan_day: ramadanDay ? Number(ramadanDay) : null,
+    });
+    if (error) throw error;
+    return data;
+  }
+  return buildLocalStudentAdminHeadcount(readLocalDb(), {
+    scopeType,
+    scopeId,
+    ramadanDay,
+    userEmail: _localUserEmail,
+  });
+}
+
+export async function studentAdminSetHeadcount({
+  scopeType,
+  scopeId,
+  count,
+  ramadanDay = null,
+  _localUserEmail = null,
+}) {
+  const isReset = count === null || count === undefined || count === '';
+  const parsedCount = isReset ? null : Math.trunc(Number(count));
+  if (!isReset && (!Number.isFinite(parsedCount) || parsedCount < 0)) {
+    throw new Error('Enter a valid non-negative number.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('student_admin_set_headcount', {
+      p_scope_type: scopeType,
+      p_scope_id: scopeId,
+      p_count: parsedCount,
+      p_ramadan_day: ramadanDay ? Number(ramadanDay) : null,
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  const db = readLocalDb();
+  const cleanEmail = String(_localUserEmail || remoteCache.currentAuthEmail || '')
+    .trim()
+    .toLowerCase();
+  const actor = (db.users || []).find(
+    (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.status === 'approved'
+  );
+  if (!actor) throw new Error('Approved student account required.');
+
+  const current = buildLocalStudentAdminHeadcount(db, {
+    scopeType,
+    scopeId,
+    ramadanDay,
+    userEmail: _localUserEmail,
+  });
+  if (!current.editable) {
+    throw new Error(current.lock_reason || 'This day is locked.');
+  }
+
+  const day = Number(current.ramadan_day);
+  const locationHostelId = current.location_hostel_id;
+  const existingOverrides = Array.isArray(db.hostel_headcount_overrides)
+    ? db.hostel_headcount_overrides
+    : [];
+
+  if (isReset) {
+    const nextOverrides = existingOverrides.filter(
+      (h) => !(h.hostel_id === locationHostelId && Number(h.ramadan_day) === day)
+    );
+    writeLocalDb({ ...db, hostel_headcount_overrides: nextOverrides });
+    return buildLocalStudentAdminHeadcount(readLocalDb(), {
+      scopeType,
+      scopeId,
+      ramadanDay: day,
+      userEmail: _localUserEmail,
+    });
+  }
+
+  if (parsedCount < 0 || parsedCount > current.total_members) {
+    throw new Error(`Enter a number between 0 and ${current.total_members}.`);
+  }
+
+  const entry = {
+    id: generateId('hho'),
+    hostel_id: locationHostelId,
+    ramadan_day: day,
+    override_count: parsedCount,
+    scope_type: scopeType,
+    scope_id: scopeId,
+    set_by_user_id: actor.id,
+    set_by_name: actor.full_name || '',
+    updated_at: new Date().toISOString(),
+  };
+  const nextOverrides = [
+    ...existingOverrides.filter(
+      (h) => !(h.hostel_id === locationHostelId && Number(h.ramadan_day) === day)
+    ),
+    entry,
+  ];
+  writeLocalDb({ ...db, hostel_headcount_overrides: nextOverrides });
+  return buildLocalStudentAdminHeadcount(readLocalDb(), {
+    scopeType,
+    scopeId,
+    ramadanDay: day,
+    userEmail: _localUserEmail,
+  });
+}
+
+// ============================================================================
+// ADMIN FINANCE & FUNDS (MASJIDS, ORGANIZATIONS, PAYMENTS & PURCHASES)
+// ============================================================================
+
+function assertLocalCanManageFinance(db, explicitEmail = null) {
+  const actor = getLocalActorContext(db, explicitEmail);
+  if (actor.is_master) return actor;
+  if (actor.role === ADMIN_ROLES.NORMAL && actor.admin_profile) {
+    const perm = (db.admin_permissions || []).find(
+      (p) => p.admin_profile_id === actor.admin_profile.id && p.module_key === 'finance'
+    );
+    if (perm?.can_manage) return actor;
+  }
+  throw new Error('Permission denied: Finance (manage) permission required.');
+}
+
+async function reloadFinanceOverview() {
+  if (!isUsingLiveSupabase() || !remoteCache.isAdminVerified) return null;
+  const res = await supabase.rpc('admin_get_finance_overview');
+  if (!res.error && res.data?.summary) {
+    remoteCache = {
+      ...remoteCache,
+      finance_overview: {
+        summary: res.data.summary,
+        sources: Array.isArray(res.data.sources) ? res.data.sources : [],
+        contributions: Array.isArray(res.data.contributions) ? res.data.contributions : [],
+        purchases: Array.isArray(res.data.purchases) ? res.data.purchases : [],
+      },
+    };
+    emitDataChange();
+    return remoteCache.finance_overview;
+  }
+  return null;
+}
+
+export function getFinanceOverview() {
+  if (isUsingLiveSupabase()) {
+    return (
+      remoteCache.finance_overview || {
+        summary: {
+          total_promised: 0,
+          total_received: 0,
+          total_pending_promise: 0,
+          total_used: 0,
+          remaining_balance: 0,
+        },
+        sources: [],
+        contributions: [],
+        purchases: [],
+      }
+    );
+  }
+  const db = readLocalDb();
+  return computeFinanceOverview(
+    db.finance_fund_sources || [],
+    db.finance_contributions || [],
+    db.finance_purchases || []
+  );
+}
+
+export async function saveFinanceFundSource(
+  {
+    id = null,
+    name,
+    source_type = 'masjid',
+    promised_amount = 0,
+    contact_person = '',
+    contact_phone = '',
+    notes = '',
+    initial_received_amount = 0,
+    initial_received_method = 'cash',
+    initial_received_date = null,
+  },
+  { _localActorEmail = null } = {}
+) {
+  const cleanName = String(name || '').trim();
+  const promised = Math.max(0, toMoney(promised_amount));
+  const initialAmt = Math.max(0, toMoney(initial_received_amount));
+  if (cleanName.length < 2) {
+    throw new Error('Enter a valid Masjid or organization name (at least 2 characters).');
+  }
+  if (!['masjid', 'organization', 'trust', 'individual', 'other'].includes(source_type)) {
+    throw new Error('Invalid fund source type.');
+  }
+  if (promised > 100000000 || initialAmt > 100000000) {
+    throw new Error('Amount cannot exceed ₹10,00,00,000.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_save_finance_fund_source', {
+      p_id: id || null,
+      p_name: cleanName,
+      p_source_type: source_type,
+      p_promised_amount: promised,
+      p_contact_person: String(contact_person || '').trim(),
+      p_contact_phone: String(contact_phone || '').trim(),
+      p_notes: String(notes || '').trim(),
+      p_initial_received_amount: id ? 0 : initialAmt,
+      p_initial_received_method: initial_received_method || 'cash',
+      p_initial_received_date: initial_received_date || null,
+    });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = assertLocalCanManageFinance(db, _localActorEmail);
+  const nowIso = new Date().toISOString();
+  const todayIst = initial_received_date || getTodayIstIsoDate();
+
+  if (id) {
+    const existing = (db.finance_fund_sources || []).find((s) => s.id === id);
+    if (!existing) throw new Error('Fund source not found.');
+    const updated = {
+      ...existing,
+      name: cleanName.slice(0, 160),
+      source_type,
+      promised_amount: promised,
+      contact_person: String(contact_person || '').trim().slice(0, 120),
+      contact_phone: String(contact_phone || '').trim().slice(0, 32),
+      notes: String(notes || '').trim().slice(0, 500),
+      updated_at: nowIso,
+    };
+    writeLocalDb({
+      ...db,
+      finance_fund_sources: db.finance_fund_sources.map((s) => (s.id === id ? updated : s)),
+    });
+    return { ok: true, source: updated, initial_contribution: null };
+  }
+
+  const created = {
+    id: generateId('fnd'),
+    name: cleanName.slice(0, 160),
+    source_type,
+    promised_amount: promised,
+    contact_person: String(contact_person || '').trim().slice(0, 120),
+    contact_phone: String(contact_phone || '').trim().slice(0, 32),
+    notes: String(notes || '').trim().slice(0, 500),
+    created_by_user_id: actor.user_id,
+    created_by_email: actor.email,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+  let initialContrib = null;
+  const nextContribs = [...(db.finance_contributions || [])];
+  if (initialAmt > 0) {
+    initialContrib = {
+      id: generateId('fcn'),
+      fund_source_id: created.id,
+      amount: initialAmt,
+      received_date: todayIst,
+      payment_method: initial_received_method || 'cash',
+      reference_note: 'Initial payment',
+      notes: 'Recorded when creating fund source',
+      recorded_by_user_id: actor.user_id,
+      recorded_by_email: actor.email,
+      created_at: nowIso,
+    };
+    nextContribs.push(initialContrib);
+  }
+  writeLocalDb({
+    ...db,
+    finance_fund_sources: [created, ...(db.finance_fund_sources || [])],
+    finance_contributions: nextContribs,
+  });
+  return { ok: true, source: created, initial_contribution: initialContrib };
+}
+
+export async function deleteFinanceFundSource(id, { _localActorEmail = null } = {}) {
+  if (!id) throw new Error('Missing fund source ID.');
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_delete_finance_fund_source', { p_id: id });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+  const db = readLocalDb();
+  assertLocalCanManageFinance(db, _localActorEmail);
+  if (!(db.finance_fund_sources || []).some((s) => s.id === id)) {
+    throw new Error('Fund source not found.');
+  }
+  writeLocalDb({
+    ...db,
+    finance_fund_sources: db.finance_fund_sources.filter((s) => s.id !== id),
+    finance_contributions: (db.finance_contributions || []).filter((c) => c.fund_source_id !== id),
+    finance_purchases: (db.finance_purchases || []).map((p) =>
+      p.fund_source_id === id ? { ...p, fund_source_id: null } : p
+    ),
+  });
+  return { ok: true, deleted_id: id };
+}
+
+export async function addFinanceContribution(
+  {
+    fund_source_id,
+    amount,
+    received_date = null,
+    payment_method = 'cash',
+    reference_note = '',
+    notes = '',
+  },
+  { _localActorEmail = null } = {}
+) {
+  const amt = toMoney(amount);
+  if (!fund_source_id) throw new Error('Select a Masjid or organization.');
+  if (amt <= 0 || amt > 100000000) throw new Error('Received amount must be greater than 0.');
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_add_finance_contribution', {
+      p_fund_source_id: fund_source_id,
+      p_amount: amt,
+      p_received_date: received_date || null,
+      p_payment_method: payment_method || 'cash',
+      p_reference_note: String(reference_note || '').trim(),
+      p_notes: String(notes || '').trim(),
+    });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+  const db = readLocalDb();
+  const actor = assertLocalCanManageFinance(db, _localActorEmail);
+  if (!(db.finance_fund_sources || []).some((s) => s.id === fund_source_id)) {
+    throw new Error('Selected Masjid or organization not found.');
+  }
+  const created = {
+    id: generateId('fcn'),
+    fund_source_id,
+    amount: amt,
+    received_date: received_date || getTodayIstIsoDate(),
+    payment_method: payment_method || 'cash',
+    reference_note: String(reference_note || '').trim().slice(0, 200),
+    notes: String(notes || '').trim().slice(0, 400),
+    recorded_by_user_id: actor.user_id,
+    recorded_by_email: actor.email,
+    created_at: new Date().toISOString(),
+  };
+  writeLocalDb({
+    ...db,
+    finance_contributions: [created, ...(db.finance_contributions || [])],
+  });
+  return { ok: true, contribution: created };
+}
+
+export async function deleteFinanceContribution(id, { _localActorEmail = null } = {}) {
+  if (!id) throw new Error('Missing payment record ID.');
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_delete_finance_contribution', { p_id: id });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+  const db = readLocalDb();
+  assertLocalCanManageFinance(db, _localActorEmail);
+  if (!(db.finance_contributions || []).some((c) => c.id === id)) {
+    throw new Error('Payment record not found.');
+  }
+  writeLocalDb({
+    ...db,
+    finance_contributions: db.finance_contributions.filter((c) => c.id !== id),
+  });
+  return { ok: true, deleted_id: id };
+}
+
+export async function saveFinancePurchase(
+  {
+    id = null,
+    title,
+    category = 'groceries',
+    amount,
+    vendor = '',
+    purchase_date = null,
+    payment_method = 'cash',
+    fund_source_id = null,
+    notes = '',
+  },
+  { _localActorEmail = null } = {}
+) {
+  const cleanTitle = String(title || '').trim();
+  const amt = toMoney(amount);
+  const linkedSourceId = fund_source_id ? String(fund_source_id).trim() || null : null;
+  if (cleanTitle.length < 2) {
+    throw new Error('Enter a purchase item/description (at least 2 characters).');
+  }
+  if (amt <= 0 || amt > 100000000) {
+    throw new Error('Purchase amount must be greater than 0.');
+  }
+
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_save_finance_purchase', {
+      p_id: id || null,
+      p_title: cleanTitle,
+      p_category: category || 'groceries',
+      p_amount: amt,
+      p_vendor: String(vendor || '').trim(),
+      p_purchase_date: purchase_date || null,
+      p_payment_method: payment_method || 'cash',
+      p_fund_source_id: linkedSourceId,
+      p_notes: String(notes || '').trim(),
+    });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+
+  const db = readLocalDb();
+  const actor = assertLocalCanManageFinance(db, _localActorEmail);
+  if (
+    linkedSourceId &&
+    !(db.finance_fund_sources || []).some((s) => s.id === linkedSourceId)
+  ) {
+    throw new Error('Linked Masjid/organization does not exist.');
+  }
+  const nowIso = new Date().toISOString();
+  if (id) {
+    const existing = (db.finance_purchases || []).find((p) => p.id === id);
+    if (!existing) throw new Error('Purchase record not found.');
+    const updated = {
+      ...existing,
+      title: cleanTitle.slice(0, 160),
+      category: category || 'groceries',
+      amount: amt,
+      vendor: String(vendor || '').trim().slice(0, 160),
+      purchase_date: purchase_date || existing.purchase_date || getTodayIstIsoDate(),
+      payment_method: payment_method || 'cash',
+      fund_source_id: linkedSourceId,
+      notes: String(notes || '').trim().slice(0, 500),
+      updated_at: nowIso,
+    };
+    writeLocalDb({
+      ...db,
+      finance_purchases: db.finance_purchases.map((p) => (p.id === id ? updated : p)),
+    });
+    return { ok: true, purchase: updated };
+  }
+
+  const created = {
+    id: generateId('fpx'),
+    title: cleanTitle.slice(0, 160),
+    category: category || 'groceries',
+    amount: amt,
+    vendor: String(vendor || '').trim().slice(0, 160),
+    purchase_date: purchase_date || getTodayIstIsoDate(),
+    payment_method: payment_method || 'cash',
+    fund_source_id: linkedSourceId,
+    notes: String(notes || '').trim().slice(0, 500),
+    recorded_by_user_id: actor.user_id,
+    recorded_by_email: actor.email,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+  writeLocalDb({
+    ...db,
+    finance_purchases: [created, ...(db.finance_purchases || [])],
+  });
+  return { ok: true, purchase: created };
+}
+
+export async function deleteFinancePurchase(id, { _localActorEmail = null } = {}) {
+  if (!id) throw new Error('Missing purchase ID.');
+  if (isUsingLiveSupabase()) {
+    const { data, error } = await supabase.rpc('admin_delete_finance_purchase', { p_id: id });
+    if (error) throw error;
+    await reloadFinanceOverview();
+    return data;
+  }
+  const db = readLocalDb();
+  assertLocalCanManageFinance(db, _localActorEmail);
+  if (!(db.finance_purchases || []).some((p) => p.id === id)) {
+    throw new Error('Purchase record not found.');
+  }
+  writeLocalDb({
+    ...db,
+    finance_purchases: db.finance_purchases.filter((p) => p.id !== id),
+  });
+  return { ok: true, deleted_id: id };
 }

@@ -515,7 +515,7 @@ export function AdminInventoryTab({
             />
           </div>
 
-          <div className="inline-flex shrink-0 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1">
+          <div className="hidden shrink-0 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1 sm:inline-flex">
             {[
               { id: 'all', label: 'All' },
               { id: 'in_stock', label: 'In Stock' },

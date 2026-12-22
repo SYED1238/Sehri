@@ -76,6 +76,7 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
     activeCount,
     skippedCount,
     packagesToPack,
+    headcountOverride,
     dispatch,
   } = row;
   const trackRef = useRef(null);
@@ -167,6 +168,12 @@ function PreparingHostelCard({ row, isInteractive, readOnlyMessage, busy, onSend
             {dispatch?.renewedFrom ? (
               <span className="rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2 py-0.5 text-[10px] font-bold text-[#17593A]">
                 Fresh cycle
+              </span>
+            ) : null}
+            {headcountOverride ? (
+              <span className="rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2 py-0.5 text-[10px] font-bold text-[#17593A]">
+                Set to {headcountOverride.override_count}
+                {headcountOverride.set_by_name ? ` by ${headcountOverride.set_by_name}` : ''}
               </span>
             ) : null}
           </div>
@@ -662,7 +669,7 @@ export function AdminDashboardTab({
         <div
           role="tablist"
           aria-label="Kitchen dispatch sections"
-          className="grid grid-cols-1 gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#EDE5D8]/80 p-1.5 sm:grid-cols-3"
+          className="hidden grid-cols-1 gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#EDE5D8]/80 p-1.5 sm:grid sm:grid-cols-3"
         >
           {sectionTabs.map(({ id, label, count, icon: Icon, subBadge }) => {
             const active = section === id;

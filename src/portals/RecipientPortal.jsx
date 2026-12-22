@@ -49,7 +49,6 @@ import {
   requestGroupJoin,
   saveRecipientProfile,
   setUserDayAvailability,
-  setUserDaysAvailability,
 } from '../services/dataService';
 import {
   cancelPendingAuthResolution,
@@ -466,18 +465,6 @@ export function RecipientPortal() {
       );
     } catch (err) {
       showToast(err?.message || 'Failed to save availability change.', { type: 'error' });
-    }
-  };
-
-  const handleBulkSetDays = async (days, nextAvailable, label) => {
-    if (!userRecord || !Array.isArray(days) || days.length === 0) return;
-    try {
-      await setUserDaysAvailability(userRecord.id, days, nextAvailable);
-      showToast(label || `Updated ${days.length} Ramadan days`, {
-        type: nextAvailable ? 'success' : 'amber',
-      });
-    } catch (err) {
-      showToast(err?.message || 'Failed to update multiple days.', { type: 'error' });
     }
   };
 
@@ -1245,16 +1232,12 @@ export function RecipientPortal() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <StatusBadge status="approved" />
-                <StatusBadge
-                  status={userRecord.role}
-                  label={
-                    userRecord.role === 'guide'
-                      ? `Guide • ${userRecord.people_count} meals`
-                      : isNonStudentRecord(userRecord)
-                        ? 'Resident • 1 meal'
-                        : 'Student • 1 meal'
-                  }
-                />
+                {userRecord.role === 'guide' ? (
+                  <StatusBadge
+                    status="guide"
+                    label={`Guide • ${userRecord.people_count} meals`}
+                  />
+                ) : null}
                 {studentAdminScopes.length > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-2.5 py-0.5 text-[10.5px] font-extrabold text-[#17593A]">
                     <ShieldCheck className="h-3 w-3" />
@@ -1262,7 +1245,7 @@ export function RecipientPortal() {
                       Student Admin
                       {studentAdminScopes.length === 1
                         ? ` • ${studentAdminScopes[0].scope_name}`
-                        : ` • ${studentAdminScopes.length} scopes`}
+                        : ` • ${studentAdminScopes.length}`}
                     </span>
                   </span>
                 ) : null}
@@ -1369,9 +1352,9 @@ export function RecipientPortal() {
                   ? userRecord.role === 'guide' && todayEffectiveCount === 0
                     ? 'Marked OFF (0 meals requested)'
                     : userRecord.role === 'guide' && todayEffectiveCount !== userRecord.people_count
-                      ? `Marked ON (${todayEffectiveCount} of ${userRecord.people_count} meals)`
-                      : 'Marked ON (Receiving Sehri)'
-                  : 'Marked OFF (Skipped Today)'}
+                      ? `ON (${todayEffectiveCount}/${userRecord.people_count} meals)`
+                      : 'Receiving Sehri'
+                  : 'Skipped Today'}
               </p>
             </div>
             <span
@@ -1437,18 +1420,17 @@ export function RecipientPortal() {
                 </div>
                 <p className="font-display text-base font-extrabold leading-snug text-[#FAF7F1]">
                   {dispatchStatus === 'delivered'
-                    ? 'Your Sehri packages have been delivered.'
+                    ? 'Delivered'
                     : dispatchStatus === 'taken'
-                      ? 'Your packages have been picked up by your assigned rider. The rider is on the way.'
+                      ? 'Rider is on the way'
                       : dispatchStatus === 'ready'
-                        ? 'Your Sehri packages are ready for rider pickup.'
-                        : 'Your Sehri packages are being prepared.'}
+                        ? 'Ready for rider pickup'
+                        : 'Preparing'}
                 </p>
                 {dispatchStatus === 'delivered' && (todayDispatch?.delivered_at || todayDispatch?.completed_at) ? (
                   <p className="text-[11px] font-medium text-[#FAF7F1]/85">
                     Delivered at {formatTimestampTime(todayDispatch.delivered_at || todayDispatch.completed_at)}
                     {assignedRider?.full_name ? ` by ${assignedRider.full_name}` : ''}
-                    {` • Resets ${deliveryWindow.resetLabel} IST`}
                   </p>
                 ) : dispatchStatus === 'taken' && todayDispatch?.claimed_at ? (
                   <p className="text-[11px] font-medium text-[#FAF7F1]/85">
@@ -1456,13 +1438,11 @@ export function RecipientPortal() {
                   </p>
                 ) : dispatchStatus === 'ready' && todayDispatch?.marked_ready_at ? (
                   <p className="text-[11px] font-medium text-[#FAF7F1]/85">
-                    Ready since {formatTimestampTime(todayDispatch.marked_ready_at)} • Waiting for rider pickup
+                    Ready since {formatTimestampTime(todayDispatch.marked_ready_at)}
                   </p>
                 ) : (
                   <p className="text-[11px] font-medium text-[#FAF7F1]/75">
-                    {deliveryWindow.active
-                      ? `Delivery window active (started ${deliveryWindow.startLabel}) • Resets ${deliveryWindow.resetLabel} IST`
-                      : `Delivery starts ${deliveryWindow.startLabel} • Resets ${deliveryWindow.resetLabel} IST`}
+                    Starts {deliveryWindow.startLabel} IST
                   </p>
                 )}
               </div>
@@ -1531,7 +1511,6 @@ export function RecipientPortal() {
           availabilityMap={availabilityMap}
           calendarDetails={calendarDetails}
           onToggleDay={handleToggleDay}
-          onBulkSetDays={handleBulkSetDays}
           onSetGuideCount={handleSetGuideCount}
         />
       )}
@@ -1560,46 +1539,29 @@ export function RecipientPortal() {
       ) : null}
 
       {activeTab === 'hostel' && !isActiveGroupMember && (
-        <section className="glass-card rounded-[28px] p-5 sm:p-7 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-extrabold text-[#191817]">
-                {assignedHostel ? assignedHostel.name : 'No Hostel Assigned'}
-              </h2>
-              {parentHostel ? (
-                <p className="mt-0.5 text-xs font-bold text-[#8B5A12]">
-                  Sub-location under: {parentHostel.name}
+        <section className="glass-card rounded-[28px] p-5 sm:p-6 space-y-4">
+          <div>
+            <h2 className="font-display text-xl font-extrabold text-[#191817]">
+              {assignedHostel ? assignedHostel.name : 'No Hostel Assigned'}
+            </h2>
+            {parentHostel ? (
+              <p className="mt-0.5 text-xs font-bold text-[#8B5A12]">
+                Beside {parentHostel.name}
+              </p>
+            ) : null}
+            {assignedHostel ? (
+              <div className="mt-1.5 space-y-1 text-sm text-[#5C544D]">
+                <p className="flex items-start gap-1.5">
+                  <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#E66B50]" />
+                  <span>{assignedHostel.address}</span>
                 </p>
-              ) : null}
-              {assignedHostel ? (
-                <div className="mt-1.5 space-y-1 text-sm text-[#5C544D]">
-                  <p className="flex items-center gap-1.5">
-                    <MapPin className="h-4 w-4 text-[#E66B50]" />
-                    <span>{assignedHostel.address}</span>
-                  </p>
+                {assignedHostel.landmark ? (
                   <p className="text-xs font-semibold text-[#B64D36]">
                     Landmark: {assignedHostel.landmark}
                   </p>
-                  {parseHostelMeta(assignedHostel).cleanNotes ? (
-                    <p className="text-xs text-[#5C544D]">
-                      Delivery Note: {parseHostelMeta(assignedHostel).cleanNotes}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-            <StatusBadge
-              status={dispatchStatus}
-              label={
-                dispatchStatus === 'taken'
-                  ? 'On the Way'
-                  : dispatchStatus === 'delivered'
-                    ? 'Delivered'
-                    : dispatchStatus === 'ready'
-                      ? 'Ready for Pickup'
-                      : 'Preparing'
-              }
-            />
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           {assignedHostel ? (
@@ -1618,10 +1580,10 @@ export function RecipientPortal() {
                     pulse: dispatchStatus === 'ready',
                   },
                 ]}
-                heightClass="h-72"
+                heightClass="h-52"
               />
 
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={getGoogleMapsSearchUrl(assignedHostel.lat, assignedHostel.lng)}
                   target="_blank"
@@ -1629,7 +1591,7 @@ export function RecipientPortal() {
                   className="fb-btn-charcoal text-xs"
                 >
                   <MapPin className="h-3.5 w-3.5 text-[#F3B34F]" />
-                  <span>Open in Google Maps</span>
+                  <span>Google Maps</span>
                   <ExternalLink className="h-3.5 w-3.5 opacity-80" />
                 </a>
 
@@ -1653,7 +1615,7 @@ export function RecipientPortal() {
                     className="fb-btn-cream text-xs"
                   >
                     <RefreshCw className="h-3.5 w-3.5 text-[#E66B50]" />
-                    <span>Change Hostel / Request Pin</span>
+                    <span>Change Hostel</span>
                   </button>
                 ) : null}
               </div>
@@ -1663,227 +1625,91 @@ export function RecipientPortal() {
       )}
 
       {activeTab === 'profile' && (
-        <div className="space-y-5">
-          <section className="glass-card rounded-[28px] p-5 sm:p-7 space-y-4">
-            <h2 className="font-display text-xl font-extrabold text-[#191817]">
-              Recipient Account Details
-            </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                  Full Name
-                </p>
-                <p className="mt-1 font-display text-sm font-extrabold text-[#191817]">
-                  {userRecord.full_name}
-                </p>
-              </div>
-              <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                  Google Email
-                </p>
-                <p className="mt-1 text-sm font-bold text-[#191817]">{userRecord.email}</p>
-              </div>
-              <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                  Phone
-                </p>
-                <p className="mt-1 text-sm font-bold text-[#191817]">{userRecord.phone}</p>
-              </div>
-              <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                  Meal Allocation
-                </p>
-                <p className="mt-1 flex items-center gap-1.5 text-sm font-extrabold text-[#B64D36]">
-                  <Users className="h-4 w-4 text-[#E66B50]" />
-                  <span>
-                    {userRecord.role === 'guide'
-                      ? `Guide (${userRecord.people_count} people/day)`
-                      : isNonStudentRecord(userRecord)
-                        ? 'Working Professional (1 meal/day)'
-                        : 'Student (1 meal/day)'}
-                  </span>
-                </p>
-              </div>
-              {userRecord.gender ? (
-                <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                  <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                    Gender
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-[#191817]">
-                    {formatGenderLabel(userRecord.gender)}
-                  </p>
-                </div>
-              ) : null}
-              {isNonStudentRecord(userRecord) ? (
-                <>
-                  <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                    <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                      Profile Category
-                    </p>
-                    <p className="mt-1 text-sm font-bold text-[#191817]">
-                      Working Professional / Non-Student
-                    </p>
-                  </div>
-                  {userRecord.profession ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        Profession / Occupation
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {userRecord.profession}
-                      </p>
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  {userRecord.qualification || userRecord.program ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        Qualification &amp; Program
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {[
-                          userRecord.qualification,
-                          userRecord.program &&
-                          userRecord.program !== userRecord.qualification
-                            ? userRecord.program
-                            : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' • ')}
-                      </p>
-                    </div>
-                  ) : null}
-                  {userRecord.stream || userRecord.branch ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        Stream / Branch / Specialization
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {[userRecord.stream, userRecord.branch].filter(Boolean).join(' • ')}
-                      </p>
-                    </div>
-                  ) : null}
-                  {userRecord.academic_level ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        Current Class / Semester / Stage
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {userRecord.academic_level}
-                      </p>
-                    </div>
-                  ) : null}
-                  {userRecord.college ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        School / College / Institution
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {userRecord.college}
-                      </p>
-                    </div>
-                  ) : null}
-                  {!userRecord.qualification &&
-                  (userRecord.course || userRecord.semester) ? (
-                    <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                      <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                        Course &amp; Semester
-                      </p>
-                      <p className="mt-1 text-sm font-bold text-[#191817]">
-                        {[userRecord.course, userRecord.semester].filter(Boolean).join(' • ')}
-                      </p>
-                    </div>
-                  ) : null}
-                </>
-              )}
-              {userRecord.student_id || userRecord.room_number ? (
-                <div className="rounded-[20px] border border-[#DFD5C5] bg-[#F5F0E7] p-4">
-                  <p className="text-[11px] font-bold tracking-[0.12em] text-[#5C544D] uppercase">
-                    ID &amp; Room
-                  </p>
-                  <p className="mt-1 text-sm font-bold text-[#191817]">
-                    {[
-                      userRecord.student_id ? `ID: ${userRecord.student_id}` : '',
-                      formatRoomLabel(userRecord.room_number),
-                    ]
-                      .filter(Boolean)
-                      .join(' • ')}
-                  </p>
-                </div>
-              ) : null}
-            </div>
+        <section className="glass-card rounded-[28px] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-extrabold text-[#191817]">Account</h2>
+            {userRecord.role === 'guide' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF2EE] px-2.5 py-0.5 text-[11px] font-extrabold text-[#B64D36]">
+                <Users className="h-3 w-3" />
+                Guide • {userRecord.people_count} meals/day
+              </span>
+            ) : null}
+          </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-2">
-              {!isActiveGroupMember ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResubmitDraftProfile(null);
-                    setResubmitStage('profile');
-                  }}
-                  className="fb-btn-cream text-xs"
+          <dl className="divide-y divide-[#DFD5C5]/70 rounded-[20px] border border-[#DFD5C5] bg-[#FAF7F1] px-4 text-sm">
+            {[
+              { label: 'Name', value: userRecord.full_name },
+              { label: 'Email', value: userRecord.email },
+              { label: 'Phone', value: userRecord.phone },
+              ...(userRecord.student_id || userRecord.room_number
+                ? [
+                    {
+                      label: 'ID / Room',
+                      value: [
+                        userRecord.student_id ? `ID: ${userRecord.student_id}` : '',
+                        formatRoomLabel(userRecord.room_number),
+                      ]
+                        .filter(Boolean)
+                        .join(' • '),
+                    },
+                  ]
+                : []),
+              {
+                label: isActiveGroupMember ? 'Group' : 'Hostel',
+                value: assignedHostel ? assignedHostel.name : 'Not assigned',
+              },
+            ]
+              .filter((item) => item.value)
+              .map((item) => (
+                <div
+                  key={item.label}
+                  className="flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5 py-3"
                 >
-                  <RefreshCw className="h-4 w-4 text-[#E66B50]" />
-                  <span>Update Details / Hostel</span>
-                </button>
-              ) : (
-                <span className="rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3.5 py-2 text-[11px] font-semibold text-[#5C544D]">
-                  Active Group Stay member — contact Markaz Admin to change location
-                </span>
-              )}
-              <button type="button" onClick={handleSignOut} className="fb-btn-charcoal">
-                <LogOut className="h-4 w-4 text-[#F3B34F]" />
-                <span>Sign Out of Google Session</span>
-              </button>
-            </div>
-          </section>
-
-          {/* Account & Privacy Section (Play Store Data Compliance) */}
-          <section className="glass-card rounded-[28px] p-5 sm:p-7 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-5 w-5 text-[#E66B50]" />
-                  <h2 className="font-display text-xl font-extrabold text-[#191817]">
-                    Account &amp; Privacy
-                  </h2>
+                  <dt className="text-xs font-bold text-[#82786F]">{item.label}</dt>
+                  <dd className="text-right font-semibold text-[#191817] break-all">{item.value}</dd>
                 </div>
-                <p className="mt-1 text-xs leading-relaxed text-[#5C544D]">
-                  Markaz Sehri by <strong>FoodBliz</strong> uses your details strictly for Ramadan
-                  Sehri meal coordination. Zero ad tracking or third-party data sharing.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Link to="/privacy-policy" className="fb-btn-cream min-h-[38px] px-4 py-1.5 text-xs">
-                  <FileCheck2 className="h-3.5 w-3.5 text-[#E66B50]" />
-                  <span>Privacy Policy</span>
-                </Link>
-              </div>
-            </div>
+              ))}
+          </dl>
 
-            <div className="flex flex-col justify-between gap-4 rounded-[22px] border border-[#DC2626]/30 bg-[#FEF2F2] p-4 sm:flex-row sm:items-center sm:p-5">
-              <div className="space-y-1">
-                <p className="font-display text-sm font-extrabold text-[#991B1B]">
-                  Permanently Delete Account &amp; Data
-                </p>
-                <p className="text-xs leading-relaxed text-[#7F1D1D]">
-                  Immediately deletes your profile (name, email, phone), hostel assignment, and all
-                  30-day Ramadan calendar availability records.
-                </p>
-              </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isActiveGroupMember ? (
               <button
                 type="button"
-                onClick={() => setDeleteModalOpen(true)}
-                className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#DC2626] px-5 py-2.5 text-xs font-bold text-white shadow-[0_12px_24px_-12px_rgba(220,38,38,0.75)] transition hover:-translate-y-0.5 hover:bg-[#B91C1C]"
+                onClick={() => {
+                  setResubmitDraftProfile(null);
+                  setResubmitStage('profile');
+                }}
+                className="fb-btn-cream text-xs"
               >
-                <Trash2 className="h-4 w-4" />
-                <span>Delete Account</span>
+                <RefreshCw className="h-3.5 w-3.5 text-[#E66B50]" />
+                <span>Update Details</span>
               </button>
-            </div>
-          </section>
-        </div>
+            ) : null}
+            <button type="button" onClick={handleSignOut} className="fb-btn-charcoal text-xs">
+              <LogOut className="h-3.5 w-3.5 text-[#F3B34F]" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+
+          {/* Play Store Data Compliance Links */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#DFD5C5] pt-4 text-xs">
+            <Link
+              to="/privacy-policy"
+              className="inline-flex items-center gap-1.5 font-bold text-[#5C544D] transition hover:text-[#191817]"
+            >
+              <FileCheck2 className="h-3.5 w-3.5 text-[#E66B50]" />
+              <span>Privacy Policy</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setDeleteModalOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DC2626]/30 bg-[#FEF2F2] px-3.5 py-1.5 font-bold text-[#B91C1C] transition hover:bg-[#FEE2E2]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete Account</span>
+            </button>
+          </div>
+        </section>
       )}
 
       <DeleteAccountModal

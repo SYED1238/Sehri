@@ -13,11 +13,12 @@ import {
 } from 'lucide-react';
 import { useMarkazState } from '../hooks/useMarkazState';
 import { useToast } from '../components/ToastProvider';
-import { AuthLoadingCard } from '../components/GlassUI';
+import { AuthLoadingCard, MobileBottomNav } from '../components/GlassUI';
 import { useAdminNavBridge } from '../components/AdminNavBridge';
 import { clearAllLiveNotifications } from '../services/liveNotificationService';
 import {
   acceptMasterAdminInvitation,
+  addFinanceContribution,
   adjustInventoryItemQuantity,
   approveAndPurgeDeletionRequest,
   approveGroupJoinRequest,
@@ -31,6 +32,9 @@ import {
   createHostel,
   createInventoryCategory,
   createInventoryItem,
+  deleteFinanceContribution,
+  deleteFinanceFundSource,
+  deleteFinancePurchase,
   deleteHostel,
   deleteInventoryCategory,
   deleteInventoryItem,
@@ -44,6 +48,7 @@ import {
   getAdminProfiles,
   getDeletionRequests,
   getDispatchCycleInfo,
+  getFinanceOverview,
   getGroupJoinRequests,
   getGroupMemberships,
   getHostels,
@@ -78,6 +83,8 @@ import {
   reopenDeliveredDispatch,
   resetDemoData,
   revokeAccount,
+  saveFinanceFundSource,
+  saveFinancePurchase,
   sendHostelToReady,
   setInventoryItemStock,
   setRiderApprovalStatus,
@@ -127,6 +134,7 @@ import { AdminApprovalsTab } from './admin/AdminApprovalsTab';
 import { AdminPeopleTab } from './admin/AdminPeopleTab';
 import { AdminRidersTab } from './admin/AdminRidersTab';
 import { AdminInventoryTab } from './admin/AdminInventoryTab';
+import { AdminFinanceTab } from './admin/AdminFinanceTab';
 import { AdminManagementTab } from './admin/AdminManagementTab';
 import { AdminProfileTab } from './admin/AdminProfileTab';
 import { AdminSettingsTab } from './admin/AdminSettingsTab';
@@ -140,6 +148,8 @@ const ADMIN_SECTION_ALIASES = Object.freeze({
   people: 'people',
   students: 'people',
   inventory: 'inventory',
+  finance: 'finance',
+  funds: 'finance',
   admin_management: 'admin_management',
   'admin-management': 'admin_management',
   adminmgmt: 'admin_management',
@@ -219,6 +229,7 @@ export function AdminPortal() {
   const [approvalsSubTab, setApprovalsSubTab] = useState(null);
   const [dashboardSection, setDashboardSection] = useState('overview');
   const [inventoryStockFilter, setInventoryStockFilter] = useState('all');
+  const [financeSection, setFinanceSection] = useState('funds');
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState(Number(settings.current_ramadan_day) || 14);
   const [selectedCycleDate, setSelectedCycleDate] = useState(null);
@@ -494,6 +505,7 @@ export function AdminPortal() {
   const completedDeletionRequests = allDeletionRequests.filter((r) => r.status === 'completed');
   const inventoryCategories = getInventoryCategories();
   const inventoryItems = getInventoryItems();
+  const financeOverview = visibleNavIds.includes('finance') ? getFinanceOverview() : null;
 
   // Master Admin governance state (loaded only for Master Admins)
   const adminProfiles = isMasterAdmin ? getAdminProfiles() : [];
@@ -544,19 +556,117 @@ export function AdminPortal() {
       inventoryTotalCount: inventoryItems.length,
       inventoryInStockCount,
       inventoryOutOfStockCount,
+      financeSourcesCount: financeOverview?.sources?.length || 0,
+      financePurchasesCount: financeOverview?.purchases?.length || 0,
+      financeLedgerCount:
+        (financeOverview?.contributions?.length || 0) +
+        (financeOverview?.purchases?.length || 0),
+      financeOverBudget: Number(financeOverview?.summary?.remaining_balance || 0) < 0,
     },
   });
+
+  const pickNextAllowedApprovalSubTab = () => {
+    const ordered = [
+      { id: 'users', count: pendingUsers.length },
+      { id: 'places', count: pendingHostels.length },
+      { id: 'groups', count: pendingGroups.length },
+      { id: 'joins', count: pendingJoinRequests.length },
+      { id: 'deletions', count: pendingDeletionRequests.length },
+    ].filter((q) => allowedApprovalSubTabs.includes(q.id));
+    if (ordered.length === 0) return null;
+    const withPending = ordered.find((q) => q.count > 0);
+    return withPending ? withPending.id : ordered[0].id;
+  };
+
+  const resolvedApprovalsSubTab =
+    approvalsSubTab && allowedApprovalSubTabs.includes(approvalsSubTab)
+      ? approvalsSubTab
+      : pickNextAllowedApprovalSubTab();
 
   const activeLocation = findActiveAdminLocation(menuSections, {
     activeTab,
     deniedTab,
     dashboardSection,
-    approvalsSubTab,
+    approvalsSubTab: resolvedApprovalsSubTab,
     inventoryFilter: inventoryStockFilter,
+    financeSection,
   });
+
+  const activeSectionObj =
+    menuSections.find((s) => s.id === activeLocation.sectionId) || null;
+
+  const isMenuItemActive = (item) => {
+    if (deniedTab || !item || item.tabId !== activeTab) return false;
+    if (item.tabId === 'dashboard') {
+      return item.dashboardSection === (dashboardSection || 'overview');
+    }
+    if (item.tabId === 'approvals') {
+      return Boolean(resolvedApprovalsSubTab) && item.approvalsSubTab === resolvedApprovalsSubTab;
+    }
+    if (item.tabId === 'inventory') {
+      return item.inventoryFilter === (inventoryStockFilter || 'all');
+    }
+    if (item.tabId === 'finance') {
+      return item.financeSection === (financeSection || 'funds');
+    }
+    return true;
+  };
+
+  const activeSectionBottomNavItems =
+    !deniedTab && activeSectionObj && activeSectionObj.items.length > 1
+      ? activeSectionObj.items.map((item) => ({
+          id: item.key,
+          label: item.shortLabel || item.label,
+          icon: item.icon,
+          badge: Number(item.count) || 0,
+          _item: item,
+        }))
+      : [];
+
+  const activeBottomNavId =
+    activeSectionBottomNavItems.find((nav) => isMenuItemActive(nav._item))?.id || '';
+
+  const showDesktopSectionPills =
+    !deniedTab &&
+    activeSectionObj &&
+    (activeSectionObj.id === 'directory' || activeSectionObj.id === 'system') &&
+    activeSectionObj.items.length > 1;
 
   const pendingInvite =
     !isMasterAdmin && accessState?.pending_master_invite ? accessState.pending_master_invite : null;
+
+  const handleSelectSection = (section) => {
+    if (!section?.items?.length) return;
+    if (section.id === 'orders') {
+      setDashboardSection('overview');
+      selectTab('dashboard');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (section.id === 'approvals') {
+      const nextSub = pickNextAllowedApprovalSubTab();
+      if (nextSub) setApprovalsSubTab(nextSub);
+      selectTab('approvals');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (section.id === 'stock') {
+      setInventoryStockFilter('all');
+      selectTab('inventory');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (section.id === 'finance') {
+      setFinanceSection('funds');
+      selectTab('finance');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    const existingInSection = section.items.find((i) => i.tabId === activeTab);
+    const targetItem = existingInSection || section.items[0];
+    selectTab(targetItem.tabId);
+    window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  };
 
   const handleMenuNavigate = (item) => {
     if (!item?.tabId) return;
@@ -584,6 +694,12 @@ export function AdminPortal() {
     if (item.tabId === 'inventory' && item.inventoryFilter) {
       setInventoryStockFilter(item.inventoryFilter);
       selectTab('inventory');
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (item.tabId === 'finance' && item.financeSection) {
+      setFinanceSection(item.financeSection);
+      selectTab('finance');
       window.scrollTo?.({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -913,46 +1029,70 @@ export function AdminPortal() {
     );
   };
 
-  const pickNextAllowedApprovalSubTab = () => {
-    const ordered = [
-      { id: 'users', count: pendingUsers.length },
-      { id: 'places', count: pendingHostels.length },
-      { id: 'groups', count: pendingGroups.length },
-      { id: 'joins', count: pendingJoinRequests.length },
-      { id: 'deletions', count: pendingDeletionRequests.length },
-    ].filter((q) => allowedApprovalSubTabs.includes(q.id));
-    if (ordered.length === 0) return null;
-    const withPending = ordered.find((q) => q.count > 0);
-    return withPending ? withPending.id : ordered[0].id;
-  };
-
   return (
-    <div className="mx-auto max-w-[1220px] space-y-4 pb-12 sm:space-y-5 sm:pb-14">
+    <div className="mx-auto max-w-[1220px] space-y-4 pb-28 sm:space-y-5 sm:pb-14">
       {/* Compact Active Section Bar (opens the 3-line organized menu drawer) */}
       {visibleNavIds.length > 0 ? (
-        <div className="no-print flex items-center justify-between gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#FAF7F1]/90 px-3 py-2 shadow-xs backdrop-blur-sm sm:px-4 sm:py-2.5">
-          <button
-            type="button"
-            onClick={() => setMenuOpen(true)}
-            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 text-left transition hover:opacity-80"
-            aria-label="Switch Admin section"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
-              <Menu className="h-3.5 w-3.5" />
-            </span>
-            <span className="flex min-w-0 items-center gap-1.5 text-xs">
-              <span className="truncate font-bold text-[#82786F]">
-                {activeLocation.sectionTitle}
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-[22px] border border-[#DFD5C5] bg-[#FAF7F1]/90 px-3 py-2 shadow-xs backdrop-blur-sm sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-full pr-2 text-left transition hover:opacity-80"
+              aria-label="Switch Admin section"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#EDE5D8] text-[#191817]">
+                <Menu className="h-3.5 w-3.5" />
               </span>
-              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C9B9A2]" />
-              <span className="truncate font-display font-extrabold text-[#191817]">
-                {activeLocation.itemLabel}
+              <span className="flex min-w-0 items-center gap-1.5 text-xs">
+                <span className="truncate font-bold text-[#82786F]">
+                  {activeLocation.sectionTitle}
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#C9B9A2]" />
+                <span className="truncate font-display font-extrabold text-[#191817]">
+                  {activeLocation.itemLabel}
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+
+            {showDesktopSectionPills ? (
+              <div className="hidden flex-wrap items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] p-1 sm:flex">
+                {activeSectionObj.items.map((item) => {
+                  const ItemIcon = item.icon;
+                  const isActive = isMenuItemActive(item);
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => handleMenuNavigate(item)}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                        isActive
+                          ? 'bg-[#E66B50] text-[#FAF7F1] shadow-xs'
+                          : 'text-[#5C544D] hover:bg-[#EDE5D8] hover:text-[#191817]'
+                      }`}
+                    >
+                      <ItemIcon className="h-3.5 w-3.5" />
+                      <span>{item.shortLabel || item.label}</span>
+                      {item.count > 0 ? (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-extrabold tabular-nums ${
+                            isActive ? 'bg-[#FAF7F1] text-[#191817]' : 'bg-[#F3B34F] text-[#191817]'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {visibleApprovalsBadge > 0 && allowedApprovalSubTabs.length > 0 ? (
+            {activeTab !== 'approvals' &&
+            visibleApprovalsBadge > 0 &&
+            allowedApprovalSubTabs.length > 0 ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1350,6 +1490,41 @@ export function AdminPortal() {
         />
       )}
 
+      {!deniedTab && activeTab === 'finance' && visibleNavIds.includes('finance') && (
+        <AdminFinanceTab
+          overview={financeOverview}
+          canManage={hasAdminPermission(accessState, 'finance', 'manage')}
+          requestedSection={financeSection}
+          onSectionChange={setFinanceSection}
+          onSaveFundSource={(payload) =>
+            runAction(
+              () => saveFinanceFundSource(payload),
+              payload.id
+                ? `Updated ${payload.name}`
+                : `Added ${payload.name} to Finance`
+            )
+          }
+          onDeleteFundSource={(id) =>
+            runAction(() => deleteFinanceFundSource(id), 'Fund source deleted')
+          }
+          onAddContribution={(payload) =>
+            runAction(() => addFinanceContribution(payload), 'Payment recorded')
+          }
+          onDeleteContribution={(id) =>
+            runAction(() => deleteFinanceContribution(id), 'Payment record removed')
+          }
+          onSavePurchase={(payload) =>
+            runAction(
+              () => saveFinancePurchase(payload),
+              payload.id ? `Updated purchase: ${payload.title}` : `Logged purchase: ${payload.title}`
+            )
+          }
+          onDeletePurchase={(id) =>
+            runAction(() => deleteFinancePurchase(id), 'Purchase removed')
+          }
+        />
+      )}
+
       {!deniedTab && activeTab === 'admin_management' && isMasterAdmin && (
         <AdminManagementTab
           accessState={accessState}
@@ -1468,6 +1643,17 @@ export function AdminPortal() {
         />
       )}
 
+      {activeSectionBottomNavItems.length > 1 ? (
+        <MobileBottomNav
+          items={activeSectionBottomNavItems}
+          activeId={activeBottomNavId}
+          onChange={(itemId) => {
+            const found = activeSectionBottomNavItems.find((n) => n.id === itemId);
+            if (found?._item) handleMenuNavigate(found._item);
+          }}
+        />
+      ) : null}
+
       {menuSections.length > 0 ? (
         <AdminNavigationMenu
           open={menuOpen}
@@ -1476,12 +1662,13 @@ export function AdminPortal() {
           activeTab={activeTab}
           deniedTab={deniedTab}
           dashboardSection={dashboardSection}
-          approvalsSubTab={approvalsSubTab}
+          approvalsSubTab={resolvedApprovalsSubTab}
           inventoryFilter={inventoryStockFilter}
+          financeSection={financeSection}
           adminEmail={adminSession.email}
           accessState={accessState}
           refreshing={refreshing}
-          onNavigate={handleMenuNavigate}
+          onSelectSection={handleSelectSection}
           onRefresh={handleManualRefresh}
           onSignOut={handleSignOut}
         />

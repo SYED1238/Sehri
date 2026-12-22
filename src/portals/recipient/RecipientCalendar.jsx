@@ -1,7 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CalendarOff,
-  CalendarPlus,
   Check,
   Clock,
   Lock,
@@ -18,7 +16,6 @@ import {
   getDayToggleEligibility,
   getGregorianDateForRamadanDay,
   getTimeUntilCutoff,
-  isWeekendForRamadanDay,
 } from '../../utils/dateUtils';
 
 export function RecipientCalendar({
@@ -28,13 +25,10 @@ export function RecipientCalendar({
   availabilityMap,
   calendarDetails = {},
   onToggleDay,
-  onBulkSetDays,
   onSetGuideCount,
 }) {
   const currentDay = Number(settings.current_ramadan_day) || 14;
   const cutoffFormatted = formatTime12h(settings.daily_cutoff_time);
-  const deliveryStartFormatted = formatTime12h(settings.delivery_start_time || '03:30');
-  const dispatchResetFormatted = formatTime12h(settings.dispatch_reset_time || '06:00');
   const isGuideGroup = user.role === 'guide' && Number(user.people_count) > 1;
   const maxPeople = Number(user.people_count) || 1;
 
@@ -120,45 +114,22 @@ export function RecipientCalendar({
     else offCount += 1;
   }
 
-  const handleSkipNext3 = () => {
-    if (!onBulkSetDays) return;
-    const targets = editableDays.filter((d) => d >= currentDay).slice(0, 3);
-    if (targets.length > 0) {
-      onBulkSetDays(targets, false, `Skipped next ${targets.length} open Ramadan days`);
-    }
-  };
-
-  const handleSkipWeekends = () => {
-    if (!onBulkSetDays) return;
-    const targets = editableDays.filter((d) =>
-      isWeekendForRamadanDay(settings.ramadan_start_date, d)
-    );
-    if (targets.length > 0) {
-      onBulkSetDays(targets, false, `Marked ${targets.length} upcoming Fri–Sun days OFF`);
-    }
-  };
-
-  const handleAllUpcomingOn = () => {
-    if (!onBulkSetDays || editableDays.length === 0) return;
-    onBulkSetDays(editableDays, true, `Marked all ${editableDays.length} open days ON`);
-  };
-
   return (
-    <div className="glass-card rounded-[28px] p-4 sm:p-7 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="glass-card rounded-[28px] p-4 sm:p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
-          <h3 className="font-display text-lg font-extrabold tracking-[-0.02em] text-[#191817] sm:text-xl">
-            Fixed 30-Day Ramadan Calendar
+          <h3 className="font-display text-lg font-extrabold tracking-[-0.02em] text-[#191817]">
+            My Sehri Calendar
           </h3>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#5C544D]">
-            <span className="inline-flex items-center gap-1.5">
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#5C544D]">
+            <span className="inline-flex items-center gap-1">
               <Clock className="h-3.5 w-3.5 text-[#E66B50]" />
               <span>
-                Daily cutoff: <strong className="text-[#191817]">{cutoffFormatted}</strong>
+                Cutoff <strong className="text-[#191817]">{cutoffFormatted}</strong>
               </span>
             </span>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold ${
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-extrabold ${
                 countdown.locked
                   ? 'bg-[#EDE5D8] text-[#82786F]'
                   : 'bg-[#FFF2EE] text-[#B64D36]'
@@ -166,72 +137,36 @@ export function RecipientCalendar({
             >
               {countdown.label}
             </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-2.5 py-0.5 text-[10.5px] font-bold text-[#5C544D]">
-              Delivery {deliveryStartFormatted} • Renews {dispatchResetFormatted} IST
-            </span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-bold">
-          <span className="rounded-full bg-[#191817] px-3.5 py-1.5 text-[#FAF7F1] tabular-nums">
-            {onCount} Need Sehri
+        <div className="flex items-center gap-1.5 text-xs font-bold">
+          <span className="rounded-full bg-[#191817] px-3 py-1 text-[#FAF7F1] tabular-nums">
+            {onCount} ON
           </span>
-          <span className="rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3.5 py-1.5 text-[#5C544D] tabular-nums">
-            {offCount} Skipped
+          <span className="rounded-full border border-[#DFD5C5] bg-[#EDE5D8] px-3 py-1 text-[#5C544D] tabular-nums">
+            {offCount} OFF
           </span>
         </div>
       </div>
 
-      {/* Quick Presets */}
-      {onBulkSetDays && editableDays.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-[20px] border border-[#DFD5C5] bg-[#FAF7F1] px-3.5 py-2.5">
-          <span className="text-[10.5px] font-extrabold tracking-[0.1em] text-[#82786F] uppercase">
-            Quick Presets:
-          </span>
-          <button
-            type="button"
-            onClick={handleSkipNext3}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-1.5 text-[11px] font-bold text-[#191817] transition hover:border-[#E66B50] hover:bg-[#FFF2EE]"
-          >
-            <CalendarOff className="h-3 w-3 text-[#E66B50]" />
-            <span>Skip Next 3 Days</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSkipWeekends}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-3 py-1.5 text-[11px] font-bold text-[#191817] transition hover:border-[#F3B34F] hover:bg-[#F3B34F]/18"
-          >
-            <Moon className="h-3 w-3 text-[#D9822B]" />
-            <span>Fri–Sun OFF</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleAllUpcomingOn}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#B9DBC9] bg-[#EAF6EF] px-3 py-1.5 text-[11px] font-bold text-[#17593A] transition hover:bg-[#DCF0E5]"
-          >
-            <CalendarPlus className="h-3 w-3" />
-            <span>All Open ON</span>
-          </button>
-        </div>
-      ) : null}
-
-      {/* Legend */}
-      <div className="flex flex-wrap items-center gap-3.5 rounded-full border border-[#DFD5C5] bg-[#F5F0E7] px-4 py-2.5 text-[11px] font-semibold text-[#5C544D]">
+      {/* Compact Legend */}
+      <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-[#5C544D]">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#191817]" />
-          Need Sehri (ON)
+          <span className="h-2 w-2 rounded-full bg-[#191817]" />
+          ON
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#C9B9A2]" />
-          Skip / Not Available (OFF)
+          <span className="h-2 w-2 rounded-full bg-[#C9B9A2]" />
+          OFF
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#E66B50]" />
-          Today&apos;s Sehri
+          <span className="h-2 w-2 rounded-full bg-[#E66B50]" />
+          Today
         </span>
         <span className="inline-flex items-center gap-1.5">
           <Lock className="h-3 w-3 text-[#82786F]" />
-          Past / Locked
+          Locked
         </span>
       </div>
 

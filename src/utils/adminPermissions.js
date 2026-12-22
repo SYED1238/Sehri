@@ -87,6 +87,16 @@ export const ADMIN_PERMISSION_MODULES = Object.freeze([
     supports_approve: false,
     sort_order: 60,
   },
+  {
+    module_key: 'finance',
+    label: 'Finance & Funds',
+    description:
+      'View masjid/organization funds, promised vs received totals, purchases and remaining balance; manage fund sources, payments and purchase records.',
+    supports_view: true,
+    supports_manage: true,
+    supports_approve: false,
+    sort_order: 65,
+  },
 ]);
 
 export const FORBIDDEN_NORMAL_ADMIN_MODULES = Object.freeze([
@@ -288,6 +298,12 @@ export function getVisibleAdminNavIds(accessState) {
   }
   if (hasAdminPermission(accessState, 'students', 'view')) ids.push('people');
   if (hasAdminPermission(accessState, 'inventory', 'view')) ids.push('inventory');
+  if (
+    hasAdminPermission(accessState, 'finance', 'view') ||
+    hasAdminPermission(accessState, 'finance', 'manage')
+  ) {
+    ids.push('finance');
+  }
   if (canAccessMasterAdminSection(accessState)) ids.push('admin_management');
   if (canAccessAdminProfile(accessState)) ids.push('profile');
   if (canAccessSettings(accessState)) ids.push('settings');

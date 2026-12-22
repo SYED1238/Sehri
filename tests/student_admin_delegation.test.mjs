@@ -61,6 +61,12 @@ const migrationPath = path.join(
   'migrations',
   '202612220001_student_admin_delegation.sql'
 );
+const headcountMigrationPath = path.join(
+  repoRoot,
+  'supabase',
+  'migrations',
+  '202612220003_hostel_headcount_overrides.sql'
+);
 
 const PRIMARY_EMAIL = 'admin@markaz.org';
 const VIEW_ONLY_ADMIN_EMAIL = 'viewer.only@example.com';
@@ -332,6 +338,126 @@ describe('Student Admin delegation — unlimited per hostel/group, scoping & aud
     });
     assert.equal(grpRosterAfter.summary.off_count, 1);
     assert.equal(grpRosterAfter.summary.on_count, 1);
+  });
+
+  test('supports simple one-number daily headcount override with auto-reset on other days', async () => {
+    const h1Users = dataService.getUsers({ status: 'approved' }).filter((u) => u.hostel_id === 'hostel-1');
+    const rep = h1Users[0];
+    assert.ok(rep);
+
+    await dataService.assignStudentAdmin({
+      userId: rep.id,
+      scopeType: 'hostel',
+      scopeId: 'hostel-1',
+      _localActorEmail: PRIMARY_EMAIL,
+    });
+
+    // Cross-hostel read is blocked
+    await assert.rejects(
+      () =>
+        dataService.fetchStudentAdminHeadcount({
+          scopeType: 'hostel',
+          scopeId: 'hostel-2',
+          ramadanDay: 20,
+          _localUserEmail: rep.email,
+        }),
+      /not assigned as a Student Admin/
+    );
+
+    const before = await dataService.fetchStudentAdminHeadcount({
+      scopeType: 'hostel',
+      scopeId: 'hostel-1',
+      ramadanDay: 20,
+      _localUserEmail: rep.email,
+    });
+    assert.equal(before.override_count, null);
+    assert.ok(before.total_members >= 3);
+    assert.equal(before.effective_count, before.calculated_available);
+
+    // Out-of-range rejected
+    await assert.rejects(
+      () =>
+        dataService.studentAdminSetHeadcount({
+          scopeType: 'hostel',
+          scopeId: 'hostel-1',
+          count: before.total_members + 5,
+          ramadanDay: 20,
+          _localUserEmail: rep.email,
+        }),
+      /between 0 and/
+    );
+
+    // Past day rejected
+    await assert.rejects(
+      () =>
+        dataService.studentAdminSetHeadcount({
+          scopeType: 'hostel',
+          scopeId: 'hostel-1',
+          count: 1,
+          ramadanDay: 1,
+          _localUserEmail: rep.email,
+        }),
+      /Past Ramadan day/
+    );
+
+    // Set actual count to 10 on Day 20
+    const updated = await dataService.studentAdminSetHeadcount({
+      scopeType: 'hostel',
+      scopeId: 'hostel-1',
+      count: 10,
+      ramadanDay: 20,
+      _localUserEmail: rep.email,
+    });
+    assert.equal(updated.override_count, 10);
+    assert.equal(updated.effective_count, 10);
+    assert.equal(updated.override_set_by, rep.full_name);
+
+    // Kitchen summary reflects override on Day 20 (buffer 5% -> ceil(10 * 1.05) = 11)
+    const summary20 = dataService.getKitchenSummaryForDay(20);
+    const row20 = summary20.rows.find((r) => r.hostel.id === 'hostel-1');
+    assert.equal(row20.activeCount, 10);
+    assert.equal(row20.packagesToPack, 11);
+    assert.equal(row20.headcountOverride?.override_count, 10);
+
+    // Day 21 is untouched (automatic reset on next day!)
+    const summary21 = dataService.getKitchenSummaryForDay(21);
+    const row21 = summary21.rows.find((r) => r.hostel.id === 'hostel-1');
+    assert.equal(row21.headcountOverride, null);
+    assert.equal(row21.activeCount, before.total_members);
+
+    // Reset Day 20 with count: null
+    const reset = await dataService.studentAdminSetHeadcount({
+      scopeType: 'hostel',
+      scopeId: 'hostel-1',
+      count: null,
+      ramadanDay: 20,
+      _localUserEmail: rep.email,
+    });
+    assert.equal(reset.override_count, null);
+    assert.equal(reset.effective_count, before.calculated_available);
+    const summaryAfterReset = dataService.getKitchenSummaryForDay(20);
+    assert.equal(
+      summaryAfterReset.rows.find((r) => r.hostel.id === 'hostel-1').headcountOverride,
+      null
+    );
+  });
+});
+
+describe('SQL migration static security audit (202612220003)', () => {
+  const sql = fs.readFileSync(headcountMigrationPath, 'utf8');
+
+  test('enables RLS, locks search_path, and revokes anon execution', () => {
+    assert.match(sql, /ALTER\s+TABLE\s+public\.hostel_headcount_overrides\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+    assert.doesNotMatch(sql, /USING\s*\(\s*true\s*\)/i);
+    assert.doesNotMatch(sql, /WITH\s+CHECK\s*\(\s*true\s*\)/i);
+    const searchPaths = sql.match(/SET\s+search_path\s*=\s*[^;\n]+/gi) || [];
+    assert.ok(searchPaths.length >= 3, 'Expected explicit search_path on all functions');
+    for (const sp of searchPaths) {
+      assert.match(sp, /pg_temp/i, `search_path missing pg_temp: ${sp}`);
+    }
+    for (const rpc of ['student_admin_get_headcount', 'student_admin_set_headcount']) {
+      assert.match(sql, new RegExp(`REVOKE\\s+ALL\\s+ON\\s+FUNCTION\\s+public\\.${rpc}\\([^)]*\\)\\s+FROM\\s+PUBLIC,\\s*anon`, 'i'));
+    }
   });
 });
 

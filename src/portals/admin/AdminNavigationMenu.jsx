@@ -1,21 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   Bike,
   Boxes,
   Building2,
   ChefHat,
-  ChevronDown,
   ChevronRight,
   ClipboardCheck,
   Crown,
   Home,
+  Landmark,
   LayoutDashboard,
   LogOut,
   MapPin,
   Package,
   PackageCheck,
   PackageX,
+  Receipt,
   RefreshCw,
+  ScrollText,
   Settings,
   ShoppingBag,
   Trash2,
@@ -24,6 +26,7 @@ import {
   UserCircle2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { formatAdminRoleLabel } from '../../utils/adminPermissions';
@@ -86,9 +89,10 @@ export function buildAdminMenuSections({
           tabId: 'dashboard',
           dashboardSection: 'overview',
           label: 'Kitchen Overview',
+          shortLabel: 'Overview',
           hint: totalPackagesToCook > 0 ? `${totalPackagesToCook} packages today` : 'Daily plan & KPIs',
           icon: LayoutDashboard,
-          count: totalPackagesToCook,
+          count: 0,
           countTone: 'muted',
         },
         {
@@ -96,6 +100,7 @@ export function buildAdminMenuSections({
           tabId: 'dashboard',
           dashboardSection: 'preparing',
           label: 'Preparing',
+          shortLabel: 'Preparing',
           hint: 'Hostels being packed',
           icon: ChefHat,
           count: preparingCount,
@@ -106,6 +111,7 @@ export function buildAdminMenuSections({
           tabId: 'dashboard',
           dashboardSection: 'ready',
           label: 'Ready to Dispatch',
+          shortLabel: 'Ready',
           hint: onWayCount > 0 ? `${onWayCount} rider on the way` : 'Pickup & active rides',
           icon: Truck,
           count: readyCount + onWayCount,
@@ -116,6 +122,7 @@ export function buildAdminMenuSections({
           tabId: 'dashboard',
           dashboardSection: 'delivered',
           label: 'Delivered',
+          shortLabel: 'Delivered',
           hint: 'Completed this cycle',
           icon: PackageCheck,
           count: deliveredCount,
@@ -133,9 +140,10 @@ export function buildAdminMenuSections({
       key: 'dir-hostels',
       tabId: 'hostels',
       label: 'Hostels & Places',
+      shortLabel: 'Hostels',
       hint: subLocationsCount > 0 ? `${activeHostelsCount} main + ${subLocationsCount} sub` : 'Delivery locations',
       icon: Building2,
-      count: activeHostelsCount,
+      count: 0,
       countTone: 'muted',
     });
   }
@@ -144,9 +152,10 @@ export function buildAdminMenuSections({
       key: 'dir-groups',
       tabId: 'groups',
       label: 'Stay Groups',
+      shortLabel: 'Groups',
       hint: 'Shared group locations',
       icon: Home,
-      count: Number(counts.stayGroupsCount) || 0,
+      count: 0,
       countTone: 'muted',
     });
   }
@@ -155,9 +164,10 @@ export function buildAdminMenuSections({
       key: 'dir-people',
       tabId: 'people',
       label: 'Students & Guides',
+      shortLabel: 'Students',
       hint: 'Approved residents & meals',
       icon: Users,
-      count: Number(counts.approvedResidentsCount) || 0,
+      count: 0,
       countTone: 'muted',
     });
   }
@@ -167,6 +177,7 @@ export function buildAdminMenuSections({
       key: 'dir-riders',
       tabId: 'riders',
       label: 'Riders',
+      shortLabel: 'Riders',
       hint: pendingRidersCount > 0 ? `${pendingRidersCount} awaiting approval` : 'Delivery partners',
       icon: Bike,
       count: pendingRidersCount,
@@ -179,6 +190,7 @@ export function buildAdminMenuSections({
       key: 'dir-admins',
       tabId: 'admin_management',
       label: 'Admins',
+      shortLabel: 'Admins',
       hint:
         pendingAdminRequestsCount > 0
           ? `${pendingAdminRequestsCount} request(s) pending`
@@ -215,6 +227,7 @@ export function buildAdminMenuSections({
         tabId: 'approvals',
         approvalsSubTab: 'users',
         label: 'Pending Users',
+        shortLabel: 'Users',
         hint: 'Directory student signups',
         icon: UserCheck,
         count: Number(counts.pendingUsersCount) || 0,
@@ -227,6 +240,7 @@ export function buildAdminMenuSections({
         tabId: 'approvals',
         approvalsSubTab: 'places',
         label: 'New Places',
+        shortLabel: 'Places',
         hint: 'Review map pins & requests',
         icon: MapPin,
         count: Number(counts.pendingHostelsCount) || 0,
@@ -239,6 +253,7 @@ export function buildAdminMenuSections({
         tabId: 'approvals',
         approvalsSubTab: 'groups',
         label: 'Pending Groups',
+        shortLabel: 'Groups',
         hint: 'New Group Stay requests',
         icon: Home,
         count: Number(counts.pendingGroupsCount) || 0,
@@ -251,6 +266,7 @@ export function buildAdminMenuSections({
         tabId: 'approvals',
         approvalsSubTab: 'joins',
         label: 'Join Requests',
+        shortLabel: 'Joins',
         hint: 'Members joining a group',
         icon: UserPlus,
         count: Number(counts.pendingJoinRequestsCount) || 0,
@@ -263,6 +279,7 @@ export function buildAdminMenuSections({
         tabId: 'approvals',
         approvalsSubTab: 'deletions',
         label: 'Account Deletions',
+        shortLabel: 'Deletions',
         hint: 'Purge requests queue',
         icon: Trash2,
         count: Number(counts.pendingDeletionRequestsCount) || 0,
@@ -302,6 +319,7 @@ export function buildAdminMenuSections({
           tabId: 'inventory',
           inventoryFilter: 'all',
           label: 'All Stock',
+          shortLabel: 'All',
           hint: 'Categories & all items',
           icon: Boxes,
           count: totalItems,
@@ -312,6 +330,7 @@ export function buildAdminMenuSections({
           tabId: 'inventory',
           inventoryFilter: 'in_stock',
           label: 'In Stock',
+          shortLabel: 'In Stock',
           hint: 'Available in kitchen',
           icon: PackageCheck,
           count: inStock,
@@ -322,10 +341,62 @@ export function buildAdminMenuSections({
           tabId: 'inventory',
           inventoryFilter: 'out_of_stock',
           label: 'Out of Stock',
+          shortLabel: 'Out Stock',
           hint: 'Needs restocking',
           icon: PackageX,
           count: outOfStock,
           countTone: outOfStock > 0 ? 'red' : 'muted',
+        },
+      ],
+    });
+  }
+
+  if (navSet.has('finance')) {
+    const sourcesCount = Number(counts.financeSourcesCount) || 0;
+    const purchasesCount = Number(counts.financePurchasesCount) || 0;
+    const ledgerCount = Number(counts.financeLedgerCount) || 0;
+    const overBudget = Boolean(counts.financeOverBudget);
+
+    sections.push({
+      id: 'finance',
+      title: 'Finance',
+      subtitle: overBudget ? 'Expenses exceed received funds' : 'Masjid funds, purchases & balance',
+      icon: Wallet,
+      badge: overBudget ? 1 : 0,
+      badgeTone: 'red',
+      items: [
+        {
+          key: 'fin-funds',
+          tabId: 'finance',
+          financeSection: 'funds',
+          label: 'Funds & Donors',
+          shortLabel: 'Funds',
+          hint: 'Promised vs received funds',
+          icon: Landmark,
+          count: sourcesCount,
+          countTone: 'green',
+        },
+        {
+          key: 'fin-purchases',
+          tabId: 'finance',
+          financeSection: 'purchases',
+          label: 'Purchases',
+          shortLabel: 'Purchases',
+          hint: 'Expenses & category totals',
+          icon: Receipt,
+          count: purchasesCount,
+          countTone: 'muted',
+        },
+        {
+          key: 'fin-ledger',
+          tabId: 'finance',
+          financeSection: 'ledger',
+          label: 'Cash Ledger',
+          shortLabel: 'Ledger',
+          hint: 'Full in/out running balance',
+          icon: ScrollText,
+          count: ledgerCount,
+          countTone: 'muted',
         },
       ],
     });
@@ -337,6 +408,7 @@ export function buildAdminMenuSections({
       key: 'sys-profile',
       tabId: 'profile',
       label: 'My Profile',
+      shortLabel: 'Profile',
       hint: 'Account & permissions',
       icon: UserCircle2,
     });
@@ -346,6 +418,7 @@ export function buildAdminMenuSections({
       key: 'sys-settings',
       tabId: 'settings',
       label: 'System Settings',
+      shortLabel: 'Settings',
       hint: 'Dates, cutoffs & resets',
       icon: Settings,
     });
@@ -368,7 +441,7 @@ export function buildAdminMenuSections({
 
 export function findActiveAdminLocation(
   sections,
-  { activeTab, deniedTab, dashboardSection, approvalsSubTab, inventoryFilter }
+  { activeTab, deniedTab, dashboardSection, approvalsSubTab, inventoryFilter, financeSection }
 ) {
   if (deniedTab) {
     return { sectionTitle: 'Restricted', itemLabel: 'Access Denied' };
@@ -377,7 +450,7 @@ export function findActiveAdminLocation(
     for (const item of section.items) {
       if (item.tabId !== activeTab) continue;
       if (activeTab === 'dashboard') {
-        const current = dashboardSection || 'preparing';
+        const current = dashboardSection || 'overview';
         if (item.dashboardSection === current) {
           return { sectionId: section.id, sectionTitle: section.title, itemLabel: item.label };
         }
@@ -392,6 +465,13 @@ export function findActiveAdminLocation(
       if (activeTab === 'inventory') {
         const current = inventoryFilter || 'all';
         if (item.inventoryFilter === current) {
+          return { sectionId: section.id, sectionTitle: section.title, itemLabel: item.label };
+        }
+        continue;
+      }
+      if (activeTab === 'finance') {
+        const current = financeSection || 'funds';
+        if (item.financeSection === current) {
           return { sectionId: section.id, sectionTitle: section.title, itemLabel: item.label };
         }
         continue;
@@ -415,10 +495,11 @@ export function AdminNavigationMenu({
   dashboardSection,
   approvalsSubTab,
   inventoryFilter,
+  financeSection,
   adminEmail,
   accessState,
   refreshing = false,
-  onNavigate,
+  onSelectSection,
   onRefresh,
   onSignOut,
 }) {
@@ -430,24 +511,10 @@ export function AdminNavigationMenu({
         dashboardSection,
         approvalsSubTab,
         inventoryFilter,
+        financeSection,
       }),
-    [sections, activeTab, deniedTab, dashboardSection, approvalsSubTab, inventoryFilter]
+    [sections, activeTab, deniedTab, dashboardSection, approvalsSubTab, inventoryFilter, financeSection]
   );
-
-  const firstSectionId = sections[0]?.id || '';
-  const [expandedSectionId, setExpandedSectionId] = useState(
-    () => activeLoc.sectionId || firstSectionId
-  );
-
-  // Sync the opened accordion section to the active route each time the drawer opens.
-  useEffect(() => {
-    if (!open) return;
-    if (activeLoc.sectionId) {
-      setExpandedSectionId(activeLoc.sectionId);
-    } else if (firstSectionId) {
-      setExpandedSectionId(firstSectionId);
-    }
-  }, [open, activeLoc.sectionId, firstSectionId]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -473,26 +540,6 @@ export function AdminNavigationMenu({
     accessState?.admin_role,
     accessState?.master_admin_position
   );
-
-  const isItemActive = (item) => {
-    if (deniedTab || item.tabId !== activeTab) return false;
-    if (item.tabId === 'dashboard') {
-      const current = dashboardSection || 'preparing';
-      return item.dashboardSection === current;
-    }
-    if (item.tabId === 'approvals') {
-      return Boolean(approvalsSubTab) && item.approvalsSubTab === approvalsSubTab;
-    }
-    if (item.tabId === 'inventory') {
-      const current = inventoryFilter || 'all';
-      return item.inventoryFilter === current;
-    }
-    return true;
-  };
-
-  const toggleSection = (sectionId) => {
-    setExpandedSectionId((prev) => (prev === sectionId ? '' : sectionId));
-  };
 
   return (
     <div
@@ -541,127 +588,69 @@ export function AdminNavigationMenu({
           </button>
         </div>
 
-        {/* Organized Expandable Sections */}
+        {/* Clean Direct-Tap Section List (sub-items show in the floating bottom pill bar) */}
         <nav
           aria-label="Admin Portal sections"
           className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-4"
         >
           {sections.map((section) => {
             const SectionIcon = section.icon;
-            const expanded = expandedSectionId === section.id;
-            const hasActiveChild = !deniedTab && section.items.some((i) => i.tabId === activeTab);
+            const isActive = !deniedTab && activeLoc.sectionId === section.id;
 
             return (
-              <div
+              <button
                 key={section.id}
-                className={`overflow-hidden rounded-[22px] border transition-colors ${
-                  expanded
-                    ? 'border-[#C9B9A2] bg-[#FFFFFF] shadow-[0_10px_26px_-18px_rgba(25,24,23,0.22)]'
-                    : hasActiveChild
-                      ? 'border-[#E66B50]/45 bg-[#FFF8F5]'
-                      : 'border-[#DFD5C5] bg-[#F5F0E7]/75 hover:border-[#C9B9A2]'
+                type="button"
+                onClick={() => {
+                  onSelectSection?.(section);
+                  onClose?.();
+                }}
+                className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[22px] border px-3.5 py-3.5 text-left transition ${
+                  isActive
+                    ? 'border-[#E66B50] bg-[#E66B50] text-[#FAF7F1] shadow-[0_12px_26px_-14px_rgba(230,107,80,0.85)]'
+                    : 'border-[#DFD5C5] bg-[#FFFFFF] text-[#191817] hover:border-[#C9B9A2] hover:bg-[#F5F0E7]'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => toggleSection(section.id)}
-                  aria-expanded={expanded}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2.5 px-3.5 py-3 text-left transition hover:bg-[#EDE5D8]/45"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl transition-colors ${
-                        expanded || hasActiveChild
-                          ? 'bg-[#191817] text-[#F3B34F]'
-                          : 'bg-[#EDE5D8] text-[#5C544D]'
+                <div className="flex min-w-0 items-center gap-3">
+                  <span
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition-colors ${
+                      isActive
+                        ? 'bg-[#FAF7F1]/20 text-[#FAF7F1]'
+                        : 'bg-[#191817] text-[#F3B34F]'
+                    }`}
+                  >
+                    <SectionIcon className="h-[18px] w-[18px]" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate font-display text-[14px] leading-tight font-extrabold">
+                      {section.title}
+                    </p>
+                    <p
+                      className={`mt-0.5 truncate text-[11px] font-medium ${
+                        isActive ? 'text-[#FAF7F1]/85' : 'text-[#82786F]'
                       }`}
                     >
-                      <SectionIcon className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="truncate font-display text-[13.5px] leading-tight font-extrabold text-[#191817]">
-                        {section.title}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11px] font-medium text-[#82786F]">
-                        {section.subtitle}
-                      </p>
-                    </div>
+                      {section.subtitle}
+                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <BadgePill count={section.badge} tone={section.badgeTone} />
-                    <ChevronDown
-                      className={`h-4 w-4 text-[#5C544D] transition-transform duration-200 ${
-                        expanded ? 'rotate-180 text-[#E66B50]' : ''
-                      }`}
-                    />
-                  </div>
-                </button>
-
-                {expanded ? (
-                  <div className="border-t border-[#EDE5D8] bg-[#FAF7F1]/65 p-2 space-y-1">
-                    {section.items.map((item) => {
-                      const ItemIcon = item.icon;
-                      const active = isItemActive(item);
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => {
-                            onNavigate?.(item);
-                            onClose?.();
-                          }}
-                          className={`group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[16px] px-3 py-2.5 text-left transition ${
-                            active
-                              ? 'bg-[#E66B50] text-[#FAF7F1] shadow-[0_8px_20px_-12px_rgba(230,107,80,0.85)]'
-                              : 'text-[#24211E] hover:bg-[#EDE5D8]'
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <ItemIcon
-                              className={`h-4 w-4 shrink-0 ${
-                                active
-                                  ? 'text-[#FAF7F1]'
-                                  : 'text-[#5C544D] group-hover:text-[#E66B50]'
-                              }`}
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate text-[12.5px] leading-tight font-bold">
-                                {item.label}
-                              </p>
-                              {item.hint ? (
-                                <p
-                                  className={`mt-0.5 truncate text-[10.5px] ${
-                                    active ? 'text-[#FAF7F1]/85' : 'text-[#82786F]'
-                                  }`}
-                                >
-                                  {item.hint}
-                                </p>
-                              ) : null}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {item.count > 0 ? (
-                              active ? (
-                                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#FAF7F1] px-1.5 text-[10px] font-extrabold text-[#191817] tabular-nums">
-                                  {item.count > 99 ? '99+' : item.count}
-                                </span>
-                              ) : (
-                                <BadgePill count={item.count} tone={item.countTone} />
-                              )
-                            ) : (
-                              <ChevronRight
-                                className={`h-3.5 w-3.5 ${
-                                  active ? 'text-[#FAF7F1]/80' : 'text-[#C9B9A2]'
-                                }`}
-                              />
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {section.badge > 0 ? (
+                    isActive ? (
+                      <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#FAF7F1] px-1.5 text-[10px] font-extrabold text-[#191817] tabular-nums">
+                        {section.badge > 99 ? '99+' : section.badge}
+                      </span>
+                    ) : (
+                      <BadgePill count={section.badge} tone={section.badgeTone} />
+                    )
+                  ) : null}
+                  <ChevronRight
+                    className={`h-4 w-4 transition-transform group-hover:translate-x-0.5 ${
+                      isActive ? 'text-[#FAF7F1]' : 'text-[#B5A590]'
+                    }`}
+                  />
+                </div>
+              </button>
             );
           })}
         </nav>

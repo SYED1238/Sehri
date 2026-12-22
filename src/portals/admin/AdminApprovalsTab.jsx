@@ -238,7 +238,7 @@ export function AdminApprovalsTab({
             </p>
           </div>
 
-          <div className="flex w-full flex-wrap gap-1.5 rounded-[22px] border border-[#DFD5C5] bg-[#F5F0E7] p-1.5">
+          <div className="hidden w-full flex-wrap gap-1.5 rounded-[22px] border border-[#DFD5C5] bg-[#F5F0E7] p-1.5 sm:flex">
             {subTabs.map(({ id, shortLabel, label, icon: Icon, count, badgeClass }) => {
               const active = subTab === id;
               return (
